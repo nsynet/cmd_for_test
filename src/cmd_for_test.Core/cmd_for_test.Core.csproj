@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>CmdForTest.Core</RootNamespace>
+    <AssemblyName>cmd_for_test.Core</AssemblyName>
+  </PropertyGroup>
+
+</Project>

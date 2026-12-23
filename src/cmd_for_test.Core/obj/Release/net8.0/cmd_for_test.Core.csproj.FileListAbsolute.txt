@@ -1,0 +1,11 @@
+E:\_temp\261223\terminal_macro\_opencode\src\cmd_for_test.Core\bin\Release\net8.0\cmd_for_test.Core.deps.json
+E:\_temp\261223\terminal_macro\_opencode\src\cmd_for_test.Core\bin\Release\net8.0\cmd_for_test.Core.dll
+E:\_temp\261223\terminal_macro\_opencode\src\cmd_for_test.Core\obj\Release\net8.0\cmd_for_test.Core.GeneratedMSBuildEditorConfig.editorconfig
+E:\_temp\261223\terminal_macro\_opencode\src\cmd_for_test.Core\obj\Release\net8.0\cmd_for_test.Core.AssemblyInfoInputs.cache
+E:\_temp\261223\terminal_macro\_opencode\src\cmd_for_test.Core\obj\Release\net8.0\cmd_for_test.Core.AssemblyInfo.cs
+E:\_temp\261223\terminal_macro\_opencode\src\cmd_for_test.Core\obj\Release\net8.0\cmd_for_test.Core.csproj.CoreCompileInputs.cache
+E:\_temp\261223\terminal_macro\_opencode\src\cmd_for_test.Core\obj\Release\net8.0\cmd_for_test.Core.dll
+E:\_temp\261223\terminal_macro\_opencode\src\cmd_for_test.Core\obj\Release\net8.0\refint\cmd_for_test.Core.dll
+E:\_temp\261223\terminal_macro\_opencode\src\cmd_for_test.Core\obj\Release\net8.0\ref\cmd_for_test.Core.dll
+E:\_temp\261223\terminal_macro\_opencode\src\cmd_for_test.Core\bin\Release\net8.0\cmd_for_test.Core.pdb
+E:\_temp\261223\terminal_macro\_opencode\src\cmd_for_test.Core\obj\Release\net8.0\cmd_for_test.Core.pdb
