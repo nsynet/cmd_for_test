@@ -29,14 +29,21 @@ public sealed record MacroScriptParseResult(
 /// </summary>
 public static class MacroScriptFile
 {
-    public const string Header = "编号,命令字符串,最小等待(ms),最大等待(ms),下一个编号";
+    public const string ChineseHeader = "编号,命令字符串,最小等待(ms),最大等待(ms),下一个编号";
+    public const string EnglishHeader = "ID,Command String,Min Wait(ms),Max Wait(ms),Next ID";
     public const int MaxRows = 5000;
     public const long MaxFileBytes = 2 * 1024 * 1024;
 
-    private static readonly string[] ExpectedHeader =
+    /// <summary>当前语言下的导出表头（中文 / 英文）；导入时两套表头始终都接受。</summary>
+    public static string Header => UiText.Pick(ChineseHeader, EnglishHeader);
+
+    private static readonly string[][] AcceptedHeaders =
     {
-        "编号", "命令字符串", "最小等待(ms)", "最大等待(ms)", "下一个编号",
+        new[] { "编号", "命令字符串", "最小等待(ms)", "最大等待(ms)", "下一个编号" },
+        new[] { "ID", "Command String", "Min Wait(ms)", "Max Wait(ms)", "Next ID" },
     };
+
+    private static string T(string chinese, string english) => UiText.Pick(chinese, english);
 
     public static string Serialize(IReadOnlyList<MacroRowData> rows)
     {
@@ -87,13 +94,15 @@ public static class MacroScriptFile
                 headerSeen = true;
                 if (!TryParseRecord(line, out List<string> header, out string? headerError))
                 {
-                    errors.Add($"第 {lineNumber} 行：表头格式有误（{headerError}）");
+                    errors.Add(T($"第 {lineNumber} 行：表头格式有误（{headerError}）", $"Line {lineNumber}: invalid header format ({headerError})"));
                     return MacroScriptParseResult.Fail(errors);
                 }
 
-                if (header.Count != ExpectedHeader.Length || !HeaderMatches(header))
+                if (header.Count != AcceptedHeaders[0].Length || !HeaderMatches(header))
                 {
-                    errors.Add($"第 {lineNumber} 行：缺少或无法识别表头；首行应为：{Header}");
+                    errors.Add(T(
+                        $"第 {lineNumber} 行：缺少或无法识别表头；首行应为：{Header}",
+                        $"Line {lineNumber}: missing or unrecognized header; the first line should be: {Header}"));
                     return MacroScriptParseResult.Fail(errors);
                 }
 
@@ -102,19 +111,23 @@ public static class MacroScriptFile
 
             if (!TryParseRecord(line, out List<string> fields, out string? error))
             {
-                errors.Add($"第 {lineNumber} 行：{error}");
+                errors.Add(T($"第 {lineNumber} 行：{error}", $"Line {lineNumber}: {error}"));
                 continue;
             }
 
             if (fields.Count != 5)
             {
-                errors.Add($"第 {lineNumber} 行：列数不正确（应为 5 列，实际为 {fields.Count} 列）");
+                errors.Add(T(
+                    $"第 {lineNumber} 行：列数不正确（应为 5 列，实际为 {fields.Count} 列）",
+                    $"Line {lineNumber}: incorrect column count (expected 5 columns, got {fields.Count})"));
                 continue;
             }
 
             if (rows.Count >= MaxRows)
             {
-                errors.Add($"第 {lineNumber} 行：步骤数量超过上限，最多支持 {MaxRows} 条");
+                errors.Add(T(
+                    $"第 {lineNumber} 行：步骤数量超过上限，最多支持 {MaxRows} 条",
+                    $"Line {lineNumber}: too many steps; the maximum is {MaxRows}"));
                 break;
             }
 
@@ -131,7 +144,7 @@ public static class MacroScriptFile
 
         if (!headerSeen)
         {
-            errors.Add("文件内容为空");
+            errors.Add(T("文件内容为空", "The file is empty"));
             return MacroScriptParseResult.Fail(errors);
         }
 
@@ -142,7 +155,7 @@ public static class MacroScriptFile
 
         if (rows.Count == 0)
         {
-            errors.Add("文件中没有宏步骤");
+            errors.Add(T("文件中没有宏步骤", "The file contains no macro steps"));
             return MacroScriptParseResult.Fail(errors);
         }
 
@@ -164,12 +177,14 @@ public static class MacroScriptFile
         var info = new FileInfo(path);
         if (!info.Exists)
         {
-            throw new FileNotFoundException("找不到宏脚本文件", path);
+            throw new FileNotFoundException(T("找不到宏脚本文件", "Macro script file not found"), path);
         }
 
         if (info.Length > MaxFileBytes)
         {
-            throw new InvalidDataException($"脚本文件过大（{info.Length} 字节），最大支持 {MaxFileBytes} 字节");
+            throw new InvalidDataException(T(
+                $"脚本文件过大（{info.Length} 字节），最大支持 {MaxFileBytes} 字节",
+                $"Script file is too large ({info.Length} bytes); maximum supported size is {MaxFileBytes} bytes"));
         }
 
         byte[] bytes = File.ReadAllBytes(path);
@@ -208,18 +223,33 @@ public static class MacroScriptFile
 
     private static bool HeaderMatches(IReadOnlyList<string> header)
     {
-        for (int i = 0; i < ExpectedHeader.Length; i++)
+        foreach (string[] expected in AcceptedHeaders)
         {
-            if (!string.Equals(
-                    NormalizeHeaderField(header[i]),
-                    NormalizeHeaderField(ExpectedHeader[i]),
-                    StringComparison.Ordinal))
+            if (header.Count != expected.Length)
             {
-                return false;
+                continue;
+            }
+
+            bool matched = true;
+            for (int i = 0; i < expected.Length; i++)
+            {
+                if (!string.Equals(
+                        NormalizeHeaderField(header[i]),
+                        NormalizeHeaderField(expected[i]),
+                        StringComparison.Ordinal))
+                {
+                    matched = false;
+                    break;
+                }
+            }
+
+            if (matched)
+            {
+                return true;
             }
         }
 
-        return true;
+        return false;
     }
 
     private static string NormalizeHeaderField(string value)
@@ -293,7 +323,7 @@ public static class MacroScriptFile
 
                 if (!closed)
                 {
-                    error = "双引号未闭合";
+                    error = T("双引号未闭合", "Unterminated double quote");
                     return false;
                 }
 
@@ -311,7 +341,9 @@ public static class MacroScriptFile
 
                 if (line[i] != ',')
                 {
-                    error = $"双引号结束后存在多余字符“{line[i]}”";
+                    error = T(
+                        $"双引号结束后存在多余字符“{line[i]}”",
+                        $"Unexpected character after closing double quote: \"{line[i]}\"");
                     return false;
                 }
 
@@ -324,7 +356,7 @@ public static class MacroScriptFile
                 {
                     if (line[i] == '"')
                     {
-                        error = "未用双引号包裹的字段中出现双引号";
+                        error = T("未用双引号包裹的字段中出现双引号", "A double quote appears inside an unquoted field");
                         return false;
                     }
 
@@ -370,7 +402,9 @@ public static class MacroScriptFile
         if (ContainsNewLine(row.Id) || ContainsNewLine(row.Command) || ContainsNewLine(row.Min)
             || ContainsNewLine(row.Max) || ContainsNewLine(row.Next))
         {
-            throw new InvalidOperationException("宏步骤的字段中不能包含换行符，无法导出为 txt 宏脚本");
+            throw new InvalidOperationException(T(
+                "宏步骤的字段中不能包含换行符，无法导出为 txt 宏脚本",
+                "Macro step fields cannot contain line breaks and cannot be exported to a txt macro script"));
         }
     }
 

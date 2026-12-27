@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using CmdForTest.Core;
@@ -11,6 +12,9 @@ public sealed class MainForm : Form
     private const int ColMin = 2;
     private const int ColMax = 3;
     private const int ColNext = 4;
+    private const int ColActualDelay = 5;
+
+    private const string DocumentationUrl = "https://gitee.com/nsynet/cmd_for_test";
 
     private static readonly Color ToolbarBack = Color.FromArgb(17, 24, 39);
     private static readonly Color TerminalBack = Color.FromArgb(12, 12, 12);
@@ -18,28 +22,55 @@ public sealed class MainForm : Form
     private static readonly Color MacroPanelBack = Color.FromArgb(248, 250, 252);
     private static readonly Color GreenBack = Color.FromArgb(22, 163, 74);
     private static readonly Color RedBack = Color.FromArgb(185, 28, 28);
+    private static readonly Color AmberBack = Color.FromArgb(180, 83, 9);
     private static readonly Color SlateBack = Color.FromArgb(71, 85, 105);
     private static readonly Color DarkSlateBack = Color.FromArgb(51, 65, 85);
+    private static readonly Color DisabledButtonForeColor = Color.FromArgb(148, 163, 184);
 
     private readonly DataGridView _grid = new();
     private readonly RichTextBox _terminal = new();
     private readonly TextBox _commandInput = new();
+    private readonly Label _serialPortLabel = new();
+    private readonly TextBox _serialPortInput = new();
+    private readonly Label _serialPortHintLabel = new();
     private readonly Button _runButton = new();
+    private readonly Button _pauseButton = new();
     private readonly Button _stopButton = new();
     private readonly Button _restartButton = new();
     private readonly Button _clearButton = new();
+    private readonly Button _docButton = new();
+    private readonly Button _languageButton = new();
+    private readonly CheckBox _saveTerminalLogCheckBox = new();
     private readonly Button _addRowButton = new();
     private readonly Button _removeRowButton = new();
+    private readonly Button _moveUpButton = new();
+    private readonly Button _moveDownButton = new();
     private readonly Button _exportScriptButton = new();
     private readonly Button _importScriptButton = new();
     private readonly Label _statusLabel = new();
+    private readonly Label _macroTitleLabel = new();
     private readonly SplitContainer _split = new();
     private readonly ToolTip _toolTip = new();
 
+    private enum StatusNotice
+    {
+        None,
+        Paused,
+        Stopped,
+    }
+
     private CmdSession? _session;
+    private TerminalLogFile? _terminalLog;
+    private bool _updatingLogCheckBox;
     private CancellationTokenSource? _macroCts;
+    private MacroPauseController? _macroPause;
     private bool _runningMacro;
+    private bool _pausedMacro;
+    private int _highlightedRowIndex = -1;
     private bool _closing;
+    private StatusNotice _statusNotice = StatusNotice.None;
+
+    private static string T(string chinese, string english) => UiText.Pick(chinese, english);
 
     private readonly List<string> _history = new();
     private int _historyIndex;
@@ -52,10 +83,10 @@ public sealed class MainForm : Form
         string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         _startDirectory = Directory.Exists(profile) ? profile : Environment.CurrentDirectory;
 
-        Text = "CMD 宏终端";
+        Text = T("CMD 宏终端", "CMD Macro Terminal");
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(1320, 800);
-        MinimumSize = new Size(1100, 680);
+        ClientSize = new Size(1400, 820);
+        MinimumSize = new Size(1240, 700);
         BackColor = Color.FromArgb(15, 23, 42);
         Font = new Font("Microsoft YaHei UI", 9F);
         KeyPreview = true;
@@ -87,13 +118,20 @@ public sealed class MainForm : Form
         root.Controls.Add(_split, 0, 1);
         Controls.Add(root);
 
-        _grid.RowPostPaint += Grid_RowPostPaint;
+        _grid.SelectionChanged += (_, _) => UpdateMoveButtonStates();
+        _grid.CurrentCellChanged += (_, _) => UpdateMoveButtonStates();
         _runButton.Click += async (_, _) => await RunClickedAsync();
+        _pauseButton.Click += (_, _) => PauseClicked();
         _stopButton.Click += (_, _) => StopClicked();
         _restartButton.Click += (_, _) => RestartButtonClicked();
         _clearButton.Click += (_, _) => ClearTerminal();
+        _docButton.Click += (_, _) => OpenDocumentation();
+        _languageButton.Click += (_, _) => ToggleLanguage();
+        _saveTerminalLogCheckBox.CheckedChanged += SaveTerminalLogCheckBox_CheckedChanged;
         _addRowButton.Click += (_, _) => AddMacroRow(focusCommandCell: true);
         _removeRowButton.Click += (_, _) => RemoveSelectedRow();
+        _moveUpButton.Click += (_, _) => MoveSelectedRow(-1);
+        _moveDownButton.Click += (_, _) => MoveSelectedRow(1);
         _exportScriptButton.Click += (_, _) => ExportMacroScript();
         _importScriptButton.Click += (_, _) => ImportMacroScript();
         _commandInput.KeyDown += CommandInput_KeyDown;
@@ -101,20 +139,11 @@ public sealed class MainForm : Form
         KeyDown += MainForm_KeyDown;
         Shown += MainForm_Shown;
 
-        _toolTip.SetToolTip(_runButton, "校验右侧步骤并从编号 1 开始执行（编号 0 不执行；循环步骤会持续执行直到停止，F5）");
-        _toolTip.SetToolTip(_stopButton, "停止当前宏，并重启 cmd 终端（Esc）");
-        _toolTip.SetToolTip(_restartButton, "结束当前 cmd 会话并启动一个新的 cmd 会话");
-        _toolTip.SetToolTip(_clearButton, "仅清空终端显示，不影响宏步骤");
-        _toolTip.SetToolTip(_commandInput, "输入命令后按 Enter 发送给 cmd；↑/↓ 浏览历史；cls 清屏");
-        _toolTip.SetToolTip(_addRowButton, "添加一行：编号 0（不执行，可改为 1 及以上），命令空白，等待 1000/1000 ms，下一个编号 -1");
-        _toolTip.SetToolTip(_removeRowButton, "删除当前选中的步骤行");
-        _toolTip.SetToolTip(_exportScriptButton, "把当前全部宏步骤导出为 txt 文本文件（UTF-8 表头 + 每步一行 CSV）");
-        _toolTip.SetToolTip(_importScriptButton, "从导出的 txt 文本文件导入宏步骤（将替换当前表格内容）");
-
-        // 初始默认行：编号 0（不执行），命令空白，等待 1000/1000 ms，下一个编号 -1
+        // 初始默认行：编号 0、命令/等待/下一个编号空白（命令空白的编号 0 行视为占位行，Run 时跳过；
+        // 填入命令后即作为编号 0 步骤按表格顺序执行，等待空白按 1000 ms，编号 0 步骤不按“下一个编号”跳转）
         AddMacroRow(focusCommandCell: false);
         SetRunningState(false);
-        UpdateStatus("正在启动终端...");
+        ApplyLanguage();
 
         // 代码构建的窗体必须显式启用 DPI 缩放，并且要放在所有子控件创建之后：
         // 若在子控件创建前设置，WinForms 会提前完成一次空缩放，之后添加的控件在高 DPI 下不会放大。
@@ -132,24 +161,42 @@ public sealed class MainForm : Form
         {
             Dock = DockStyle.Fill,
             BackColor = ToolbarBack,
-            ColumnCount = 5,
+            ColumnCount = 9,
             RowCount = 1,
             Padding = new Padding(12, 9, 12, 9),
             Margin = new Padding(0),
         };
-        for (int i = 0; i < 4; i++)
+        for (int i = 0; i < 8; i++)
         {
             bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         }
         bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
         bar.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
 
-        ConfigureToolbarButton(_runButton, "▶  Run", GreenBack, 108);
-        ConfigureToolbarButton(_stopButton, "■  停止", SlateBack, 96);
-        ConfigureToolbarButton(_restartButton, "重启终端", DarkSlateBack, 96);
-        ConfigureToolbarButton(_clearButton, "清空终端", DarkSlateBack, 96);
-        _clearButton.Margin = new Padding(0, 1, 0, 1);
+        ConfigureToolbarButton(_runButton, T("▶  Run", "▶  Run"), GreenBack, 108);
+        ConfigureToolbarButton(_pauseButton, T("暂停", "Pause"), AmberBack, 96);
+        ConfigureToolbarButton(_stopButton, T("■  停止", "■  Stop"), SlateBack, 96);
+        ConfigureToolbarButton(_restartButton, T("重启终端", "Restart"), DarkSlateBack, 96);
+        ConfigureToolbarButton(_clearButton, T("清空终端", "Clear"), DarkSlateBack, 96);
+        ConfigureToolbarButton(_docButton, T("说明文档", "Documentation"), DarkSlateBack, 120);
+        _docButton.Name = "documentationButton";
+        ConfigureToolbarButton(_languageButton, T("English", "中文"), DarkSlateBack, 96);
+        _languageButton.Margin = new Padding(0, 1, 8, 1);
 
+        _saveTerminalLogCheckBox.Name = "saveTerminalLogCheckBox";
+        _saveTerminalLogCheckBox.Text = T("保存终端日志", "Save Terminal Log");
+        _saveTerminalLogCheckBox.AutoSize = true;
+        _saveTerminalLogCheckBox.Anchor = AnchorStyles.Left;
+        _saveTerminalLogCheckBox.ForeColor = Color.FromArgb(226, 232, 240);
+        _saveTerminalLogCheckBox.BackColor = ToolbarBack;
+        _saveTerminalLogCheckBox.UseVisualStyleBackColor = false;
+        _saveTerminalLogCheckBox.Font = new Font("Microsoft YaHei UI", 9.5F);
+        _saveTerminalLogCheckBox.Cursor = Cursors.Hand;
+        _saveTerminalLogCheckBox.Margin = new Padding(0, 0, 12, 0);
+        _saveTerminalLogCheckBox.TabStop = false;
+        _saveTerminalLogCheckBox.Checked = false;
+
+        _statusLabel.Name = "statusLabel";
         _statusLabel.Dock = DockStyle.Fill;
         _statusLabel.AutoSize = false;
         _statusLabel.TextAlign = ContentAlignment.MiddleLeft;
@@ -157,13 +204,17 @@ public sealed class MainForm : Form
         _statusLabel.Font = new Font("Microsoft YaHei UI", 9.5F);
         _statusLabel.AutoEllipsis = true;
         _statusLabel.Margin = new Padding(10, 0, 0, 0);
-        _statusLabel.Text = "就绪";
+        _statusLabel.Text = string.Empty;
 
         bar.Controls.Add(_runButton, 0, 0);
-        bar.Controls.Add(_stopButton, 1, 0);
-        bar.Controls.Add(_restartButton, 2, 0);
-        bar.Controls.Add(_clearButton, 3, 0);
-        bar.Controls.Add(_statusLabel, 4, 0);
+        bar.Controls.Add(_pauseButton, 1, 0);
+        bar.Controls.Add(_stopButton, 2, 0);
+        bar.Controls.Add(_restartButton, 3, 0);
+        bar.Controls.Add(_clearButton, 4, 0);
+        bar.Controls.Add(_docButton, 5, 0);
+        bar.Controls.Add(_languageButton, 6, 0);
+        bar.Controls.Add(_saveTerminalLogCheckBox, 7, 0);
+        bar.Controls.Add(_statusLabel, 8, 0);
         return bar;
     }
 
@@ -220,6 +271,7 @@ public sealed class MainForm : Form
             Margin = new Padding(0, 0, 8, 0),
         };
 
+        _commandInput.Name = "commandInput";
         _commandInput.Dock = DockStyle.Fill;
         _commandInput.AutoSize = false;
         _commandInput.BorderStyle = BorderStyle.None;
@@ -227,7 +279,9 @@ public sealed class MainForm : Form
         _commandInput.ForeColor = Color.FromArgb(248, 250, 252);
         _commandInput.Font = new Font("Consolas", 11.5F);
         _commandInput.Margin = new Padding(0);
-        _commandInput.PlaceholderText = "输入命令，按 Enter 发送给 cmd（宏运行时暂停输入；↑↓ 查看历史）";
+        _commandInput.PlaceholderText = T(
+            "输入命令，按 Enter 发送给 cmd（宏运行时暂停输入；↑↓ 查看历史）",
+            "Type a command and press Enter to send it to cmd (input is disabled while a macro runs; ↑↓ browse history)");
 
         inputPanel.Controls.Add(prompt, 0, 0);
         inputPanel.Controls.Add(_commandInput, 1, 0);
@@ -253,37 +307,58 @@ public sealed class MainForm : Form
         panel.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
         panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
+        // 标题行：左侧“宏步骤”，右侧串口号输入框（仅当执行计划含串口命令时使用，固定 115200 8N1）。
         var header = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
             AutoSize = true,
-            ColumnCount = 1,
-            RowCount = 2,
+            ColumnCount = 4,
+            RowCount = 1,
             Margin = new Padding(0, 0, 0, 8),
             BackColor = Color.Transparent,
         };
         header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-        header.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         header.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-        var title = new Label
-        {
-            Text = "宏步骤",
-            AutoSize = true,
-            Font = new Font("Microsoft YaHei UI", 12F, FontStyle.Bold),
-            ForeColor = Color.FromArgb(15, 23, 42),
-            Margin = new Padding(0, 0, 0, 2),
-        };
-        var subtitle = new Label
-        {
-            Text = "从编号 1 开始执行（编号 0 不执行）· “下一个编号”指向下一步 · -1 表示结束 · 最左列为行号",
-            AutoSize = true,
-            Font = new Font("Microsoft YaHei UI", 8.5F),
-            ForeColor = Color.FromArgb(100, 116, 139),
-            Margin = new Padding(0),
-        };
-        header.Controls.Add(title, 0, 0);
-        header.Controls.Add(subtitle, 0, 1);
+        _macroTitleLabel.Text = T("宏步骤", "Macro Steps");
+        _macroTitleLabel.AutoSize = true;
+        _macroTitleLabel.Anchor = AnchorStyles.Left;
+        _macroTitleLabel.Font = new Font("Microsoft YaHei UI", 12F, FontStyle.Bold);
+        _macroTitleLabel.ForeColor = Color.FromArgb(15, 23, 42);
+        _macroTitleLabel.Margin = new Padding(0);
+        header.Controls.Add(_macroTitleLabel, 0, 0);
+
+        _serialPortLabel.Name = "serialPortLabel";
+        _serialPortLabel.AutoSize = true;
+        _serialPortLabel.Anchor = AnchorStyles.Left;
+        _serialPortLabel.Font = new Font("Microsoft YaHei UI", 9.5F, FontStyle.Bold);
+        _serialPortLabel.ForeColor = Color.FromArgb(30, 41, 59);
+        _serialPortLabel.TextAlign = ContentAlignment.MiddleLeft;
+        _serialPortLabel.Margin = new Padding(0, 0, 8, 0);
+        header.Controls.Add(_serialPortLabel, 1, 0);
+
+        _serialPortInput.Name = "serialPortInput";
+        _serialPortInput.Width = 100;
+        _serialPortInput.Anchor = AnchorStyles.Left;
+        _serialPortInput.Font = new Font("Consolas", 10.5F);
+        _serialPortInput.ForeColor = Color.FromArgb(15, 23, 42);
+        _serialPortInput.BackColor = Color.White;
+        _serialPortInput.BorderStyle = BorderStyle.FixedSingle;
+        _serialPortInput.MaxLength = 16;
+        _serialPortInput.Margin = new Padding(0, 0, 8, 0);
+        header.Controls.Add(_serialPortInput, 2, 0);
+
+        _serialPortHintLabel.Name = "serialPortHintLabel";
+        _serialPortHintLabel.Text = "115200 8N1";
+        _serialPortHintLabel.AutoSize = true;
+        _serialPortHintLabel.Anchor = AnchorStyles.Left;
+        _serialPortHintLabel.Font = new Font("Microsoft YaHei UI", 8.5F);
+        _serialPortHintLabel.ForeColor = Color.FromArgb(100, 116, 139);
+        _serialPortHintLabel.Margin = new Padding(0);
+        header.Controls.Add(_serialPortHintLabel, 3, 0);
 
         ConfigureGrid();
 
@@ -311,12 +386,18 @@ public sealed class MainForm : Form
             Margin = new Padding(0),
             Padding = new Padding(0),
         };
-        ConfigureSmallButton(_addRowButton, "＋ 添加步骤", 112);
-        ConfigureSmallButton(_removeRowButton, "－ 删除选中行", 124);
+        ConfigureSmallButton(_addRowButton, T("＋ 添加步骤", "＋ Add Step"), 112);
+        ConfigureSmallButton(_removeRowButton, T("－ 删除选中行", "－ Delete Row"), 124);
+        ConfigureSmallButton(_moveUpButton, T("上移", "Move Up"), 84);
+        ConfigureSmallButton(_moveDownButton, T("下移", "Move Down"), 84);
         _addRowButton.Margin = new Padding(0);
         _removeRowButton.Margin = new Padding(8, 0, 0, 0);
+        _moveUpButton.Margin = new Padding(8, 0, 0, 0);
+        _moveDownButton.Margin = new Padding(8, 0, 0, 0);
         rowButtons.Controls.Add(_addRowButton);
         rowButtons.Controls.Add(_removeRowButton);
+        rowButtons.Controls.Add(_moveUpButton);
+        rowButtons.Controls.Add(_moveDownButton);
 
         var scriptButtons = new FlowLayoutPanel
         {
@@ -327,8 +408,8 @@ public sealed class MainForm : Form
             Margin = new Padding(0),
             Padding = new Padding(0),
         };
-        ConfigureSmallButton(_exportScriptButton, "导出宏脚本", 112);
-        ConfigureSmallButton(_importScriptButton, "导入宏脚本", 112);
+        ConfigureSmallButton(_exportScriptButton, T("导出宏脚本", "Export Script"), 112);
+        ConfigureSmallButton(_importScriptButton, T("导入宏脚本", "Import Script"), 112);
         // RightToLeft 流式布局中先添加的按钮显示在最右侧；最终从左到右为“导出宏脚本”“导入宏脚本”。
         _importScriptButton.Margin = new Padding(0);
         _exportScriptButton.Margin = new Padding(0, 0, 8, 0);
@@ -352,9 +433,7 @@ public sealed class MainForm : Form
         _grid.AllowUserToDeleteRows = false;
         _grid.AllowUserToResizeRows = false;
         _grid.AllowUserToOrderColumns = false;
-        _grid.RowHeadersVisible = true;
-        _grid.RowHeadersWidth = 42;
-        _grid.RowHeadersWidthSizeMode = DataGridViewRowHeadersWidthSizeMode.DisableResizing;
+        _grid.RowHeadersVisible = false;
         _grid.MultiSelect = false;
         _grid.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
         _grid.EditMode = DataGridViewEditMode.EditOnKeystrokeOrF2;
@@ -362,7 +441,7 @@ public sealed class MainForm : Form
         _grid.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.None;
         _grid.RowTemplate.Height = 34;
         _grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
-        _grid.ColumnHeadersHeight = 48;
+        _grid.ColumnHeadersHeight = 64;
         _grid.EnableHeadersVisualStyles = false;
         _grid.BackgroundColor = Color.White;
         _grid.BorderStyle = BorderStyle.FixedSingle;
@@ -392,35 +471,33 @@ public sealed class MainForm : Form
             Padding = new Padding(4, 0, 4, 0),
         };
         _grid.AlternatingRowsDefaultCellStyle.BackColor = Color.FromArgb(248, 250, 252);
-        _grid.RowHeadersDefaultCellStyle = new DataGridViewCellStyle
-        {
-            BackColor = Color.FromArgb(241, 245, 249),
-            ForeColor = Color.FromArgb(71, 85, 105),
-            SelectionBackColor = Color.FromArgb(226, 232, 240),
-            SelectionForeColor = Color.FromArgb(15, 23, 42),
-            Font = new Font("Microsoft YaHei UI", 8.5F),
-            Alignment = DataGridViewContentAlignment.MiddleCenter,
-        };
 
-        DataGridViewTextBoxColumn idColumn = TextColumn("colId", "编号", 58);
+        DataGridViewTextBoxColumn idColumn = TextColumn("colId", T("命令编号\n(空白=0,\n-1即跳过)", "Command ID\n(blank = 0,\n-1 skips)"), 100);
         idColumn.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
 
-        DataGridViewTextBoxColumn commandColumn = TextColumn("colCommand", "命令字符串", 200);
+        DataGridViewTextBoxColumn commandColumn = TextColumn("colCommand", T("命令字符串", "Command String"), 200);
         commandColumn.AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
         commandColumn.MinimumWidth = 140;
         commandColumn.DefaultCellStyle.Font = new Font("Consolas", 10F);
         commandColumn.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
 
-        DataGridViewTextBoxColumn minColumn = TextColumn("colMin", "最小等待\n(ms)", 86);
+        // 表头分行完整显示列名：中文两行/英文三行，保证“空白即默认 1000ms / 空白即当前命令+1”等说明不被裁切。
+        DataGridViewTextBoxColumn minColumn = TextColumn("colMin", T("最小等待(ms,\n空白即默认1000ms)", "Min Wait (ms,\nblank = default\n1000 ms)"), 136);
         minColumn.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
 
-        DataGridViewTextBoxColumn maxColumn = TextColumn("colMax", "最大等待\n(ms)", 86);
+        DataGridViewTextBoxColumn maxColumn = TextColumn("colMax", T("最大等待(ms,\n空白即默认1000ms)", "Max Wait (ms,\nblank = default\n1000 ms)"), 136);
         maxColumn.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
 
-        DataGridViewTextBoxColumn nextColumn = TextColumn("colNext", "下一个编号\n(-1 结束)", 104);
+        DataGridViewTextBoxColumn nextColumn = TextColumn("colNext", T("下一个编号(-1结束,\n空白即当前命令+1)", "Next ID (-1 = end,\nblank = current\nID + 1)"), 136);
         nextColumn.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
 
-        _grid.Columns.AddRange(idColumn, commandColumn, minColumn, maxColumn, nextColumn);
+        DataGridViewTextBoxColumn actualDelayColumn = TextColumn("colActualDelay", T("实际延时值\n(ms)", "Actual Delay\n(ms)"), 104);
+        actualDelayColumn.ReadOnly = true;
+        actualDelayColumn.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
+        actualDelayColumn.DefaultCellStyle.Font = new Font("Consolas", 10F);
+        actualDelayColumn.DefaultCellStyle.ForeColor = Color.FromArgb(30, 64, 175);
+
+        _grid.Columns.AddRange(idColumn, commandColumn, minColumn, maxColumn, nextColumn, actualDelayColumn);
     }
 
     private static DataGridViewTextBoxColumn TextColumn(string name, string header, int width) => new()
@@ -472,28 +549,6 @@ public sealed class MainForm : Form
         button.TabStop = false;
     }
 
-    private void Grid_RowPostPaint(object? sender, DataGridViewRowPostPaintEventArgs e)
-    {
-        if (e.RowIndex < 0 || e.RowIndex >= _grid.Rows.Count)
-        {
-            return;
-        }
-
-        string text = (e.RowIndex + 1).ToString(CultureInfo.InvariantCulture);
-        Rectangle bounds = new(e.RowBounds.Left, e.RowBounds.Top, _grid.RowHeadersWidth, e.RowBounds.Height);
-        Color color = _grid.Rows[e.RowIndex].Selected
-            ? Color.FromArgb(15, 23, 42)
-            : Color.FromArgb(71, 85, 105);
-        Font font = _grid.RowHeadersDefaultCellStyle.Font ?? _grid.Font;
-        TextRenderer.DrawText(
-            e.Graphics,
-            text,
-            font,
-            bounds,
-            color,
-            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
-    }
-
     // =====================================================================
     // 生命周期 / 终端会话
     // =====================================================================
@@ -519,19 +574,19 @@ public sealed class MainForm : Form
     private void ApplyGridDpiMetrics()
     {
         int rowHeight = LogicalToDeviceUnits(34);
-        _grid.RowHeadersWidth = LogicalToDeviceUnits(42);
         _grid.RowTemplate.Height = rowHeight;
-        _grid.ColumnHeadersHeight = LogicalToDeviceUnits(48);
+        _grid.ColumnHeadersHeight = LogicalToDeviceUnits(64);
 
         foreach (DataGridViewRow row in _grid.Rows)
         {
             row.Height = rowHeight;
         }
 
-        SetColumnWidth("colId", LogicalToDeviceUnits(58));
-        SetColumnWidth("colMin", LogicalToDeviceUnits(86));
-        SetColumnWidth("colMax", LogicalToDeviceUnits(86));
-        SetColumnWidth("colNext", LogicalToDeviceUnits(104));
+        SetColumnWidth("colId", LogicalToDeviceUnits(100));
+        SetColumnWidth("colMin", LogicalToDeviceUnits(136));
+        SetColumnWidth("colMax", LogicalToDeviceUnits(136));
+        SetColumnWidth("colNext", LogicalToDeviceUnits(136));
+        SetColumnWidth("colActualDelay", LogicalToDeviceUnits(104));
 
         if (_grid.Columns["colCommand"] is DataGridViewColumn commandColumn)
         {
@@ -547,6 +602,197 @@ public sealed class MainForm : Form
         }
     }
 
+    // =====================================================================
+    // 中英文切换
+    // =====================================================================
+
+    private void ToggleLanguage()
+    {
+        UiText.Language = UiText.IsEnglish ? UiLanguage.Chinese : UiLanguage.English;
+        ApplyLanguage();
+    }
+
+    /// <summary>把当前语言应用到全部界面文字、表头、工具提示与状态栏（运行中也可即时切换）。</summary>
+    private void ApplyLanguage()
+    {
+        Text = T("CMD 宏终端", "CMD Macro Terminal");
+
+        _runButton.Text = T("▶  Run", "▶  Run");
+        _stopButton.Text = T("■  停止", "■  Stop");
+        _restartButton.Text = T("重启终端", "Restart");
+        _clearButton.Text = T("清空终端", "Clear");
+        _docButton.Text = T("说明文档", "Documentation");
+        _docButton.AccessibleName = T("说明文档", "Documentation");
+        _docButton.AccessibleDescription = T(
+            $"打开在线说明文档：{DocumentationUrl}",
+            $"Open the online documentation: {DocumentationUrl}");
+        _languageButton.Text = T("English", "中文");
+        _saveTerminalLogCheckBox.Text = T("保存终端日志", "Save Terminal Log");
+        _saveTerminalLogCheckBox.AccessibleName = T("保存终端日志", "Save Terminal Log");
+
+        _macroTitleLabel.Text = T("宏步骤", "Macro Steps");
+
+        _serialPortLabel.Text = T("串口号", "Serial Port");
+        _serialPortInput.PlaceholderText = T("如 COM3 或 3", "e.g. COM3 or 3");
+        _serialPortInput.AccessibleName = T("串口号", "Serial Port");
+
+        _commandInput.PlaceholderText = T(
+            "输入命令，按 Enter 发送给 cmd（宏运行时暂停输入；↑↓ 查看历史）",
+            "Type a command and press Enter to send it to cmd (input is disabled while a macro runs; ↑↓ browse history)");
+
+        _addRowButton.Text = T("＋ 添加步骤", "＋ Add Step");
+        _removeRowButton.Text = T("－ 删除选中行", "－ Delete Row");
+        _moveUpButton.Text = T("上移", "Move Up");
+        _moveDownButton.Text = T("下移", "Move Down");
+        _exportScriptButton.Text = T("导出宏脚本", "Export Script");
+        _importScriptButton.Text = T("导入宏脚本", "Import Script");
+
+        SetColumnHeader(
+            "colId",
+            T("命令编号\n(空白=0,\n-1即跳过)", "Command ID\n(blank = 0,\n-1 skips)"),
+            T(
+                "命令编号：留空按编号 0 处理；-1 表示跳过该行（不执行、不校验命令/等待/下一个编号，也不作为起点或跳转目标，完成提示中计入未引用行）；编号 0 且命令非空的步骤按表格顺序依次执行（命令空白视为占位行跳过）；编号 1 及以上按“下一个编号”执行，相同正编号只执行最上面一行，其余同编号行跳过；小于 -1 的编号会校验报错",
+                "Command ID: blank is treated as ID 0; -1 skips the row (not executed, not validated for command/waits/Next ID, and not a start or jump target; listed as unreferenced in the completion notice); ID 0 steps with a non-blank command run in table order (blank-command ID 0 rows are placeholders and are skipped); IDs 1 and higher follow Next ID, and for duplicate positive IDs only the topmost row runs and the other duplicate rows are skipped; IDs below -1 fail validation"));
+        SetColumnHeader(
+            "colCommand",
+            T("命令字符串", "Command String"),
+            T(
+                "要发送给 cmd 的命令；以 SERIAL_HEX_ 开头则改为向串口发送十六进制数据（每两个十六进制字符一个字节），以 SERIAL_ASCII_ 开头则向串口发送 ASCII 字符串",
+                "Command to send to cmd; starting with SERIAL_HEX_ sends hex bytes to the serial port (two hex digits per byte), and starting with SERIAL_ASCII_ sends an ASCII string to the serial port"));
+        SetColumnHeader(
+            "colMin",
+            T("最小等待(ms,\n空白即默认1000ms)", "Min Wait (ms,\nblank = default\n1000 ms)"),
+            T(
+                "最小等待（ms）：留空时按默认 1000 ms 参与计算",
+                "Min wait (ms): blank uses the default 1000 ms"));
+        SetColumnHeader(
+            "colMax",
+            T("最大等待(ms,\n空白即默认1000ms)", "Max Wait (ms,\nblank = default\n1000 ms)"),
+            T(
+                "最大等待（ms）：留空时按默认 1000 ms 参与计算",
+                "Max wait (ms): blank uses the default 1000 ms"));
+        SetColumnHeader(
+            "colNext",
+            T("下一个编号(-1结束,\n空白即当前命令+1)", "Next ID (-1 = end,\nblank = current\nID + 1)"),
+            T(
+                "下一个编号：-1 表示结束；留空时按当前命令编号 + 1 继续；编号 0 的步骤按表格顺序执行，不使用本列；正编号步骤填 0 会回到第一条可执行的编号 0 步骤",
+                "Next ID: -1 ends the macro; blank continues with current ID + 1; ID 0 steps run in table order and ignore this column; for positive-ID steps, 0 jumps back to the first executable ID 0 step"));
+        SetColumnHeader(
+            "colActualDelay",
+            T("实际延时值\n(ms)", "Actual Delay\n(ms)"),
+            T(
+                "只读：命令开始执行时即显示该步骤本次实际计算出的随机等待毫秒数（最小/最大等待留空时按 1000 ms 参与计算）",
+                "Read-only: shows this step's actual random wait in milliseconds as soon as the command starts executing (blank min/max waits use 1000 ms)"));
+
+        string serialPortTooltip = T(
+            "串口号（如 COM3 或 3）：步骤中使用 SERIAL_HEX_ 或 SERIAL_ASCII_ 时，Run 会先校验串口命令与串口号，并以 115200 波特率（8N1）打开该串口发送；未使用串口命令时不检查、不打开串口",
+            "Serial port (e.g. COM3 or 3): when steps use SERIAL_HEX_ or SERIAL_ASCII_, Run validates the serial commands and port number, then opens this port at 115200 baud (8N1) to send; ignored when no serial commands are used");
+        _toolTip.SetToolTip(_serialPortLabel, serialPortTooltip);
+        _toolTip.SetToolTip(_serialPortInput, serialPortTooltip);
+        _toolTip.SetToolTip(
+            _serialPortHintLabel,
+            T(
+                "串口固定使用 115200 波特率、8 数据位、无校验、1 停止位（8N1）、无流控",
+                "The serial port always uses 115200 baud, 8 data bits, no parity, 1 stop bit (8N1), no flow control"));
+        _toolTip.SetToolTip(
+            _runButton,
+            T(
+                "校验右侧步骤并从编号 0 开始执行（编号 0 的非空命令步骤按表格顺序依次执行，再接正编号步骤；相同正编号只执行最上面一行；编号 -1 的行跳过不执行不校验；含 SERIAL_HEX_ / SERIAL_ASCII_ 时先校验串口命令与串口号并检查串口能否打开；循环步骤会持续执行直到停止，F5）",
+                "Validate steps on the right and execute starting from ID 0 (non-blank ID 0 steps run in table order, then positive-ID steps; duplicate positive IDs run only the topmost row; rows with ID -1 are skipped without execution or validation; when SERIAL_HEX_ / SERIAL_ASCII_ is used, serial commands and the port number are validated and the port is checked before running; looping steps run until stopped; F5)"));
+        _toolTip.SetToolTip(
+            _pauseButton,
+            T(
+                "暂停当前宏（等待计时冻结，继续后从暂停处恢复）；暂停时按钮变为“继续”",
+                "Pause the current macro (the wait timer freezes and resumes from where it stopped); the button becomes Resume while paused"));
+        _toolTip.SetToolTip(
+            _stopButton,
+            T(
+                "停止当前宏（暂停中也可停止），并重启 cmd 终端（Esc）",
+                "Stop the current macro (also works while paused) and restart the cmd terminal (Esc)"));
+        _toolTip.SetToolTip(
+            _restartButton,
+            T(
+                "结束当前 cmd 会话并启动一个新的 cmd 会话",
+                "End the current cmd session and start a new cmd session"));
+        _toolTip.SetToolTip(
+            _clearButton,
+            T(
+                "仅清空终端显示，不影响宏步骤和已写入的终端日志文件",
+                "Clear only the terminal display; macro steps and the already written terminal log file are not affected"));
+        _toolTip.SetToolTip(
+            _docButton,
+            T(
+                $"打开在线说明文档：{DocumentationUrl}",
+                $"Open the online documentation: {DocumentationUrl}"));
+        _toolTip.SetToolTip(
+            _languageButton,
+            T(
+                "切换界面语言：中文 ↔ English",
+                "Switch interface language: English ↔ 中文"));
+        _toolTip.SetToolTip(
+            _saveTerminalLogCheckBox,
+            T(
+                "勾选后立即在 exe 所在目录创建终端日志文件（文件名：年-月-日-小时-分钟-秒钟.log，例如 2026-12-26-09-08-07.log），此后追加到终端的全部内容都会原样写入该文件；取消勾选即停止记录，已生成的文件保留；默认关闭",
+                "When checked, immediately creates a terminal log file next to the exe (file name: year-month-day-hour-minute-second.log, e.g. 2026-12-26-09-08-07.log) and writes everything appended to the terminal afterwards; unchecking stops recording and keeps the file; off by default"));
+        _toolTip.SetToolTip(
+            _commandInput,
+            T(
+                "输入命令后按 Enter 发送给 cmd；↑/↓ 浏览历史；cls 清屏",
+                "Type a command and press Enter to send it to cmd; ↑/↓ browse history; cls clears the screen"));
+        _toolTip.SetToolTip(
+            _addRowButton,
+            T(
+                "在当前选中行下方插入空白步骤（未选中行则追加到末尾）：编号默认 0（编号 0 可执行，命令非空的编号 0 步骤按表格顺序依次执行；也可改为 1 及以上），命令/最小等待/最大等待/下一个编号留空（等待空白按 1000 ms，下一个编号空白按当前编号 + 1）",
+                "Insert a blank step below the selected row (or append at the end if no row is selected): ID defaults to 0 (ID 0 can run; non-blank ID 0 steps run in table order; you can also change it to 1 or higher), with command/min wait/max wait/next ID blank (blank wait uses 1000 ms; blank Next ID uses current ID + 1)"));
+        _toolTip.SetToolTip(
+            _removeRowButton,
+            T("删除当前选中的步骤行", "Delete the currently selected step row"));
+        _toolTip.SetToolTip(
+            _moveUpButton,
+            T("将当前选中的步骤行上移一行", "Move the selected step row up by one"));
+        _toolTip.SetToolTip(
+            _moveDownButton,
+            T("将当前选中的步骤行下移一行", "Move the selected step row down by one"));
+        _toolTip.SetToolTip(
+            _exportScriptButton,
+            T(
+                "把当前全部宏步骤导出为 txt 文本文件（UTF-8 表头 + 每步一行 CSV）",
+                "Export all current macro steps to a txt file (UTF-8 header + one CSV line per step)"));
+        _toolTip.SetToolTip(
+            _importScriptButton,
+            T(
+                "从导出的 txt 文本文件导入宏步骤（将替换当前表格内容）",
+                "Import macro steps from an exported txt file (replaces the current table)"));
+
+        ApplyControlStates();
+        RefreshStatusLabel();
+    }
+
+    private void SetColumnHeader(string columnName, string headerText, string toolTipText)
+    {
+        if (_grid.Columns[columnName] is DataGridViewColumn column)
+        {
+            column.HeaderText = headerText;
+            column.HeaderCell.ToolTipText = toolTipText;
+        }
+    }
+
+    private void RefreshStatusLabel()
+    {
+        _statusLabel.Text = _statusNotice switch
+        {
+            StatusNotice.Paused => T("已暂停", "Paused"),
+            StatusNotice.Stopped => T("已停止", "Stopped"),
+            _ => string.Empty,
+        };
+    }
+
+    private void SetStatusNotice(StatusNotice notice)
+    {
+        _statusNotice = notice;
+        RefreshStatusLabel();
+    }
+
     private void SetInitialSplitter()
     {
         int width = _split.Width;
@@ -556,9 +802,9 @@ public sealed class MainForm : Form
         }
 
         // 运行期设置的像素值不会再被 WinForms 自动缩放，这里手动按当前 DPI 换算逻辑像素。
-        // 右侧最小 560 逻辑像素，保证 5 列在最小窗口下仍不需要横向滚动。
-        _split.Panel1MinSize = LogicalToDeviceUnits(360);
-        _split.Panel2MinSize = LogicalToDeviceUnits(560);
+        // 右侧最小 840 逻辑像素（扣除面板左右 24 边距后 816）：英文三行表头 + 六列（含“Actual Delay”）在最小窗口下也不需要横向滚动。
+        _split.Panel1MinSize = LogicalToDeviceUnits(340);
+        _split.Panel2MinSize = LogicalToDeviceUnits(840);
 
         int min = _split.Panel1MinSize;
         int max = width - _split.Panel2MinSize - _split.SplitterWidth;
@@ -568,7 +814,8 @@ public sealed class MainForm : Form
             max = width - _split.Panel2MinSize - _split.SplitterWidth;
         }
 
-        int wanted = (int)(width * 0.52);
+        // 右侧默认更宽一些，保证 6 列（含中英文表头说明）完整显示且“命令字符串”有足够编辑空间。
+        int wanted = (int)(width * 0.40);
         _split.SplitterDistance = Math.Clamp(wanted, min, Math.Max(min, max));
     }
 
@@ -598,17 +845,14 @@ public sealed class MainForm : Form
         try
         {
             session.Start();
-            if (!_runningMacro)
-            {
-                UpdateStatus("就绪");
-            }
         }
         catch (Exception ex)
         {
             _session = null;
             session.Dispose();
-            UpdateStatus("终端启动失败");
-            AppendTerminalText($"[无法启动 cmd：{ex.Message}] 请点击“重启终端”重试。\n");
+            AppendTerminalText(T(
+                $"[无法启动 cmd：{ex.Message}] 请点击“重启终端”重试。\n",
+                $"[Failed to start cmd: {ex.Message}] Click Restart to try again.\n"));
         }
     }
 
@@ -672,7 +916,7 @@ public sealed class MainForm : Form
                     return;
                 }
 
-                AppendTerminalText("[正在重新启动 cmd...]\n");
+                AppendTerminalText(T("[正在重新启动 cmd...]\n", "[Restarting cmd...]\n"));
                 RestartSession();
                 if (!_runningMacro)
                 {
@@ -689,6 +933,7 @@ public sealed class MainForm : Form
     private void MainForm_FormClosing(object? sender, FormClosingEventArgs e)
     {
         _closing = true;
+        StopTerminalLogging();
         try
         {
             _macroCts?.Cancel();
@@ -723,12 +968,123 @@ public sealed class MainForm : Form
     // 终端输出 / 交互输入
     // =====================================================================
 
+    private void SaveTerminalLogCheckBox_CheckedChanged(object? sender, EventArgs e)
+    {
+        if (_updatingLogCheckBox)
+        {
+            return;
+        }
+
+        if (_saveTerminalLogCheckBox.Checked)
+        {
+            StartTerminalLogging();
+        }
+        else
+        {
+            StopTerminalLogging();
+        }
+    }
+
+    private void StartTerminalLogging()
+    {
+        StopTerminalLogging();
+        try
+        {
+            _terminalLog = TerminalLogFile.Create(GetExecutableDirectory(), DateTime.Now);
+        }
+        catch (Exception ex)
+        {
+            _terminalLog = null;
+            SetSaveTerminalLogChecked(false);
+            if (!_closing && !IsDisposed)
+            {
+                MessageBox.Show(
+                    this,
+                    T($"无法创建终端日志文件：{ex.Message}", $"Failed to create terminal log file: {ex.Message}"),
+                    T("保存终端日志", "Save Terminal Log"),
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+            }
+        }
+    }
+
+    private void StopTerminalLogging()
+    {
+        TerminalLogFile? log = _terminalLog;
+        _terminalLog = null;
+        log?.Dispose();
+    }
+
+    private void SetSaveTerminalLogChecked(bool value)
+    {
+        if (_saveTerminalLogCheckBox.Checked == value)
+        {
+            return;
+        }
+
+        _updatingLogCheckBox = true;
+        try
+        {
+            _saveTerminalLogCheckBox.Checked = value;
+        }
+        finally
+        {
+            _updatingLogCheckBox = false;
+        }
+    }
+
+    private void AppendToTerminalLog(string text)
+    {
+        TerminalLogFile? log = _terminalLog;
+        if (log is null)
+        {
+            return;
+        }
+
+        try
+        {
+            log.Append(text);
+        }
+        catch (Exception ex)
+        {
+            StopTerminalLogging();
+            SetSaveTerminalLogChecked(false);
+            if (!_closing && !IsDisposed && IsHandleCreated)
+            {
+                MessageBox.Show(
+                    this,
+                    T($"写入终端日志失败，已停止记录：{ex.Message}", $"Failed to write the terminal log; recording stopped: {ex.Message}"),
+                    T("保存终端日志", "Save Terminal Log"),
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+            }
+        }
+    }
+
+    /// <summary>终端日志保存到 exe 所在目录（单文件发布时为 exe 实际所在目录）。</summary>
+    private static string GetExecutableDirectory()
+    {
+        string? processPath = Environment.ProcessPath;
+        if (!string.IsNullOrEmpty(processPath))
+        {
+            string? directory = Path.GetDirectoryName(processPath);
+            if (!string.IsNullOrEmpty(directory))
+            {
+                return directory;
+            }
+        }
+
+        return AppContext.BaseDirectory;
+    }
+
     private void AppendTerminalText(string text)
     {
         if (string.IsNullOrEmpty(text) || _terminal.IsDisposed)
         {
             return;
         }
+
+        AppendToTerminalLog(text);
 
         const int maxChars = 250_000;
         const int trimChars = 80_000;
@@ -759,6 +1115,33 @@ public sealed class MainForm : Form
         }
     }
 
+    private void OpenDocumentation()
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo(DocumentationUrl)
+            {
+                UseShellExecute = true,
+            });
+        }
+        catch (Exception ex)
+        {
+            if (_closing || IsDisposed)
+            {
+                return;
+            }
+
+            MessageBox.Show(
+                this,
+                T(
+                    $"无法打开说明文档：{ex.Message}{Environment.NewLine}{DocumentationUrl}",
+                    $"Failed to open the documentation: {ex.Message}{Environment.NewLine}{DocumentationUrl}"),
+                T("说明文档", "Documentation"),
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Error);
+        }
+    }
+
     private void RestartButtonClicked()
     {
         if (_runningMacro || _closing)
@@ -766,7 +1149,7 @@ public sealed class MainForm : Form
             return;
         }
 
-        AppendTerminalText("[正在重启终端...]\n");
+        AppendTerminalText(T("[正在重启终端...]\n", "[Restarting terminal...]\n"));
         RestartSession();
         _commandInput.Focus();
     }
@@ -827,7 +1210,7 @@ public sealed class MainForm : Form
         CmdSession? session = _session;
         if (session is null || !session.IsRunning)
         {
-            AppendTerminalText("[cmd 未运行，正在重新启动终端...]\n");
+            AppendTerminalText(T("[cmd 未运行，正在重新启动终端...]\n", "[cmd is not running; restarting terminal...]\n"));
             RestartSession();
             return;
         }
@@ -838,8 +1221,7 @@ public sealed class MainForm : Form
         }
         catch (Exception ex)
         {
-            UpdateStatus("发送失败：" + ex.Message);
-            AppendTerminalText($"[发送失败] {ex.Message}\n");
+            AppendTerminalText(T($"[发送失败] {ex.Message}\n", $"[Send failed] {ex.Message}\n"));
         }
     }
 
@@ -904,19 +1286,31 @@ public sealed class MainForm : Form
             return;
         }
 
-        // 默认值：编号 0（不执行），命令空白，等待 1000/1000 ms，下一个编号 -1
-        int index = _grid.Rows.Add("0", string.Empty, "1000", "1000", "-1");
-        _grid.Rows[index].Height = LogicalToDeviceUnits(34);
+        // 点击“添加步骤”时，在当前选中行下方插入；没有选中行则追加到末尾。初始默认行直接追加。
+        _grid.EndEdit();
+        int insertIndex = _grid.Rows.Count;
+        if (focusCommandCell
+            && _grid.CurrentRow is { Index: >= 0 } current
+            && current.Index < _grid.Rows.Count)
+        {
+            insertIndex = current.Index + 1;
+        }
+
+        // 默认值：编号 0（命令空白时为占位行，填入命令后作为编号 0 步骤按表格顺序执行），
+        // 命令/等待/下一个编号空白（第 6 列“实际延时值”只读且运行时才显示）；
+        // 空白等待执行时按 1000 ms，空白“下一个编号”按当前编号 + 1。
+        _grid.Rows.Insert(insertIndex, "0", string.Empty, string.Empty, string.Empty, string.Empty, string.Empty);
+        _grid.Rows[insertIndex].Height = LogicalToDeviceUnits(34);
 
         if (focusCommandCell && _grid.IsHandleCreated)
         {
-            DataGridViewRow row = _grid.Rows[index];
+            DataGridViewRow row = _grid.Rows[insertIndex];
             _grid.ClearSelection();
             _grid.CurrentCell = row.Cells[ColCommand];
             _grid.Focus();
             if (!row.Displayed)
             {
-                _grid.FirstDisplayedScrollingRowIndex = index;
+                _grid.FirstDisplayedScrollingRowIndex = insertIndex;
             }
 
             _grid.BeginEdit(false);
@@ -949,6 +1343,67 @@ public sealed class MainForm : Form
         _grid.Focus();
     }
 
+    private void MoveSelectedRow(int offset)
+    {
+        if (_runningMacro)
+        {
+            return;
+        }
+
+        _grid.EndEdit();
+        DataGridViewRow? current = _grid.CurrentRow;
+        if (current is null)
+        {
+            return;
+        }
+
+        int sourceIndex = current.Index;
+        int targetIndex = sourceIndex + offset;
+        if (sourceIndex < 0 || targetIndex < 0 || targetIndex >= _grid.Rows.Count)
+        {
+            return;
+        }
+
+        int column = _grid.CurrentCell?.ColumnIndex ?? ColCommand;
+        if (column < 0 || column >= _grid.Columns.Count)
+        {
+            column = ColCommand;
+        }
+
+        // 交换整行单元格的值（含只读的“实际延时值”列），保持选中并停留在移动后的行。
+        DataGridViewCellCollection sourceCells = _grid.Rows[sourceIndex].Cells;
+        DataGridViewCellCollection targetCells = _grid.Rows[targetIndex].Cells;
+        for (int c = 0; c < _grid.Columns.Count; c++)
+        {
+            object? value = sourceCells[c].Value;
+            sourceCells[c].Value = targetCells[c].Value;
+            targetCells[c].Value = value;
+        }
+
+        _grid.ClearSelection();
+        _grid.CurrentCell = _grid.Rows[targetIndex].Cells[column];
+        _grid.Focus();
+        UpdateMoveButtonStates();
+    }
+
+    private bool CanMoveSelectedRow(int offset)
+    {
+        if (_grid.IsDisposed)
+        {
+            return false;
+        }
+
+        int index = _grid.CurrentRow?.Index ?? -1;
+        int target = index + offset;
+        return index >= 0 && target >= 0 && target < _grid.Rows.Count;
+    }
+
+    private void UpdateMoveButtonStates()
+    {
+        _moveUpButton.Enabled = !_runningMacro && CanMoveSelectedRow(-1);
+        _moveDownButton.Enabled = !_runningMacro && CanMoveSelectedRow(1);
+    }
+
     private void ExportMacroScript()
     {
         if (_runningMacro || _closing)
@@ -961,8 +1416,8 @@ public sealed class MainForm : Form
         {
             MessageBox.Show(
                 this,
-                "当前没有宏步骤，无法导出。",
-                "导出宏脚本",
+                T("当前没有宏步骤，无法导出。", "There are no macro steps to export."),
+                T("导出宏脚本", "Export Macro Script"),
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Information);
             return;
@@ -970,13 +1425,13 @@ public sealed class MainForm : Form
 
         using var dialog = new SaveFileDialog
         {
-            Title = "导出宏脚本",
-            Filter = "文本文件 (*.txt)|*.txt",
+            Title = T("导出宏脚本", "Export Macro Script"),
+            Filter = T("文本文件 (*.txt)|*.txt", "Text files (*.txt)|*.txt"),
             DefaultExt = "txt",
             AddExtension = true,
             OverwritePrompt = true,
             RestoreDirectory = true,
-            FileName = "宏脚本.txt",
+            FileName = T("宏脚本.txt", "macro_script.txt"),
         };
         if (dialog.ShowDialog(this) != DialogResult.OK)
         {
@@ -986,21 +1441,23 @@ public sealed class MainForm : Form
         try
         {
             MacroScriptFile.Write(dialog.FileName, rows);
-            UpdateStatus($"已导出 {rows.Count} 条宏步骤");
+            int rowCount = rows.Count;
+            string fileName = dialog.FileName;
             MessageBox.Show(
                 this,
-                $"已导出 {rows.Count} 条宏步骤到：{Environment.NewLine}{dialog.FileName}",
-                "导出宏脚本",
+                T(
+                    $"已导出 {rowCount} 条宏步骤到：{Environment.NewLine}{fileName}",
+                    $"Exported {rowCount} macro step(s) to:{Environment.NewLine}{fileName}"),
+                T("导出宏脚本", "Export Macro Script"),
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Information);
         }
         catch (Exception ex)
         {
-            UpdateStatus("导出失败");
             MessageBox.Show(
                 this,
-                $"导出宏脚本失败：{ex.Message}",
-                "导出宏脚本",
+                T($"导出宏脚本失败：{ex.Message}", $"Failed to export macro script: {ex.Message}"),
+                T("导出宏脚本", "Export Macro Script"),
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Error);
         }
@@ -1017,8 +1474,8 @@ public sealed class MainForm : Form
 
         using var dialog = new OpenFileDialog
         {
-            Title = "导入宏脚本",
-            Filter = "文本文件 (*.txt)|*.txt",
+            Title = T("导入宏脚本", "Import Macro Script"),
+            Filter = T("文本文件 (*.txt)|*.txt", "Text files (*.txt)|*.txt"),
             DefaultExt = "txt",
             CheckFileExists = true,
             Multiselect = false,
@@ -1037,11 +1494,10 @@ public sealed class MainForm : Form
         }
         catch (Exception ex)
         {
-            UpdateStatus("导入失败");
             MessageBox.Show(
                 this,
-                $"导入宏脚本失败：{ex.Message}",
-                "导入宏脚本",
+                T($"导入宏脚本失败：{ex.Message}", $"Failed to import macro script: {ex.Message}"),
+                T("导入宏脚本", "Import Macro Script"),
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Error);
             return;
@@ -1049,17 +1505,16 @@ public sealed class MainForm : Form
 
         if (!parsed.IsSuccess)
         {
-            UpdateStatus($"导入失败：发现 {parsed.Errors.Count} 个问题");
             ShowImportErrors(parsed.Errors);
             return;
         }
 
         ReplaceRows(parsed.Rows);
-        UpdateStatus($"已导入 {parsed.Rows.Count} 条宏步骤");
+        int importedCount = parsed.Rows.Count;
         MessageBox.Show(
             this,
-            $"已导入 {parsed.Rows.Count} 条宏步骤。",
-            "导入宏脚本",
+            T($"已导入 {importedCount} 条宏步骤。", $"Imported {importedCount} macro step(s)."),
+            T("导入宏脚本", "Import Macro Script"),
             MessageBoxButtons.OK,
             MessageBoxIcon.Information);
     }
@@ -1070,7 +1525,7 @@ public sealed class MainForm : Form
         _grid.Rows.Clear();
         foreach (MacroRowData row in rows)
         {
-            int index = _grid.Rows.Add(row.Id, row.Command, row.Min, row.Max, row.Next);
+            int index = _grid.Rows.Add(row.Id, row.Command, row.Min, row.Max, row.Next, string.Empty);
             _grid.Rows[index].Height = LogicalToDeviceUnits(34);
         }
 
@@ -1087,7 +1542,8 @@ public sealed class MainForm : Form
     {
         const int maxShown = 20;
         var builder = new StringBuilder();
-        builder.Append("无法导入，请先修正文件中的以下问题：").Append(Environment.NewLine).Append(Environment.NewLine);
+        builder.Append(T("无法导入，请先修正文件中的以下问题：", "Cannot import. Fix the following issues in the file first:"))
+            .Append(Environment.NewLine).Append(Environment.NewLine);
         for (int i = 0; i < errors.Count && i < maxShown; i++)
         {
             builder.Append("• ").Append(errors[i]).Append(Environment.NewLine);
@@ -1095,13 +1551,14 @@ public sealed class MainForm : Form
 
         if (errors.Count > maxShown)
         {
-            builder.Append("……另有 ").Append(errors.Count - maxShown).Append(" 个问题未列出。").Append(Environment.NewLine);
+            builder.Append(T($"……另有 {errors.Count - maxShown} 个问题未列出。", $"...and {errors.Count - maxShown} more issue(s) not listed."))
+                .Append(Environment.NewLine);
         }
 
         MessageBox.Show(
             this,
             builder.ToString().TrimEnd(),
-            "导入宏脚本失败",
+            T("导入宏脚本失败", "Import Macro Script Failed"),
             MessageBoxButtons.OK,
             MessageBoxIcon.Warning);
     }
@@ -1136,27 +1593,41 @@ public sealed class MainForm : Form
     private void SetRunningState(bool running)
     {
         _runningMacro = running;
+        if (!running)
+        {
+            _pausedMacro = false;
+        }
+
+        ApplyControlStates();
+    }
+
+    private void ApplyControlStates()
+    {
+        bool running = _runningMacro;
+        bool paused = running && _pausedMacro;
 
         _runButton.Enabled = !running;
         _runButton.BackColor = running ? SlateBack : GreenBack;
-        _runButton.ForeColor = running ? Color.FromArgb(148, 163, 184) : Color.White;
+        _runButton.ForeColor = running ? DisabledButtonForeColor : Color.White;
+
+        _pauseButton.Enabled = running;
+        _pauseButton.Text = paused ? T("继续", "Resume") : T("暂停", "Pause");
+        _pauseButton.BackColor = !running ? SlateBack : (paused ? GreenBack : AmberBack);
+        _pauseButton.ForeColor = running ? Color.White : DisabledButtonForeColor;
 
         _stopButton.Enabled = running;
         _stopButton.BackColor = running ? RedBack : SlateBack;
-        _stopButton.ForeColor = running ? Color.White : Color.FromArgb(148, 163, 184);
+        _stopButton.ForeColor = running ? Color.White : DisabledButtonForeColor;
 
         _restartButton.Enabled = !running;
         _addRowButton.Enabled = !running;
         _removeRowButton.Enabled = !running;
+        UpdateMoveButtonStates();
         _exportScriptButton.Enabled = !running;
         _importScriptButton.Enabled = !running;
         _grid.ReadOnly = running;
         _commandInput.Enabled = !running;
-    }
-
-    private void UpdateStatus(string text)
-    {
-        _statusLabel.Text = text;
+        _serialPortInput.Enabled = !running;
     }
 
     private async Task RunClickedAsync()
@@ -1174,80 +1645,165 @@ public sealed class MainForm : Form
             return;
         }
 
+        ExecutionPlan plan = result.Plan;
+
+        // Run 预检（二）：若执行计划含 SERIAL_HEX_ / SERIAL_ASCII_，校验串口命令负载与串口号；
+        // 这两类问题与宏步骤校验一样统一列在“宏校验失败”弹窗中。
+        SerialPlanCheck serialCheck = SerialPlanInspector.Inspect(plan);
+        string? serialPortName = null;
+        if (serialCheck.UsesSerial)
+        {
+            bool portFormatValid = SerialPortSettings.TryNormalizePortName(
+                _serialPortInput.Text,
+                out string normalizedPort,
+                out string? portError);
+
+            if (serialCheck.Errors.Count > 0 || !portFormatValid)
+            {
+                var serialErrors = new List<ValidationIssue>(serialCheck.Errors);
+                if (!portFormatValid)
+                {
+                    serialErrors.Add(new ValidationIssue(
+                        null,
+                        MacroField.SerialPort,
+                        portError ?? T("串口号无效", "Invalid serial port")));
+                }
+
+                ShowValidationErrors(serialErrors);
+                return;
+            }
+
+            serialPortName = normalizedPort;
+        }
+
         CmdSession? session = _session;
         if (session is null || !session.IsRunning)
         {
             MessageBox.Show(
                 this,
-                "cmd 终端尚未启动或已退出，正在重新启动，请稍后再试。",
-                "无法执行",
+                T(
+                    "cmd 终端尚未启动或已退出，正在重新启动，请稍后再试。",
+                    "The cmd terminal has not started or has exited. Restarting it; please try again shortly."),
+                T("无法执行", "Cannot Run"),
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Warning);
             RestartSession();
             return;
         }
 
-        ExecutionPlan plan = result.Plan;
         var cts = new CancellationTokenSource();
+        var pause = new MacroPauseController();
+        SerialPortConnection? serialPort = null;
+
+        // 含串口步骤时在开始运行前实际打开并配置串口（115200 8N1），打不开则报错且不启动宏。
+        if (serialPortName is not null)
+        {
+            try
+            {
+                serialPort = SerialPortConnection.Open(serialPortName);
+            }
+            catch (Exception ex)
+            {
+                cts.Dispose();
+                MessageBox.Show(
+                    this,
+                    ex.Message,
+                    T("串口打开失败", "Serial Port Open Failed"),
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+                _serialPortInput.Focus();
+                _serialPortInput.SelectAll();
+                return;
+            }
+        }
+
         _macroCts = cts;
         CancellationToken token = cts.Token;
-
-        bool looping = plan.IsLooping;
-        SetRunningState(true);
-        UpdateStatus(looping
-            ? $"开始循环执行（共 {plan.Steps.Count} 步，点击停止或按 Esc 结束）..."
-            : $"开始执行，共 {plan.Steps.Count} 步...");
+        _macroPause = pause;
 
         bool completed = false;
         string? errorMessage = null;
 
         try
         {
+            SetRunningState(true);
+            SetStatusNotice(StatusNotice.None);
+            PrepareGridForRun();
+
+            if (serialPort is not null)
+            {
+                AppendTerminalText(FormatSerialOpenedLog(serialPort));
+            }
+
             await MacroRunner.RunAsync(
                 plan,
-                (command, ct) => session.ExecuteAsync(command, ct),
-                (ms, ct) => Task.Delay(ms, ct),
-                progress =>
+                async (command, ct) =>
                 {
-                    if (progress.Phase == MacroPhase.Executing)
+                    if (SerialCommandParser.TryParse(command, out SerialCommand? serial, out string? parseError))
                     {
-                        UpdateStatus(looping
-                            ? $"循环执行第 {progress.StepNumber} 条 · 编号 {progress.Step.Id} · {Shorten(progress.Step.Command, 48)}"
-                            : $"正在执行 {progress.StepNumber}/{progress.TotalSteps} · 编号 {progress.Step.Id} · {Shorten(progress.Step.Command, 48)}");
+                        if (serial is null)
+                        {
+                            throw new InvalidOperationException(parseError
+                                ?? T("串口命令无效", "Invalid serial command"));
+                        }
+
+                        SerialPortConnection port = serialPort
+                            ?? throw new InvalidOperationException(T(
+                                "串口未打开，无法发送",
+                                "Serial port is not open; cannot send"));
+                        // 串口步骤不经 cmd：先把串口命令原文单独一行写入终端（因此也同步进入终端日志），
+                        // 例如 SERIAL_HEX_089ABC；发送成功后再追加摘要日志。
+                        AppendTerminalText(command + "\n");
+                        // 不把取消令牌直接传给 Task.Run：即使等待期间收到停止，也先等本次写入结束
+                        // （Write 有 5 秒超时），避免 finally 关闭串口与后台写入并发。
+                        await Task.Run(() =>
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            port.Write(serial.Bytes);
+                        });
+                        AppendTerminalText(FormatSerialSentLog(port.PortName, serial));
+                        return;
                     }
-                    else
-                    {
-                        UpdateStatus(looping
-                            ? $"等待 {progress.DelayMs} ms · 第 {progress.StepNumber} 条（循环中）· 编号 {progress.Step.Id}"
-                            : $"等待 {progress.DelayMs} ms · {progress.StepNumber}/{progress.TotalSteps} · 编号 {progress.Step.Id}");
-                    }
+
+                    await session.ExecuteAsync(command, ct);
                 },
-                token);
+                (ms, ct) => pause.DelayAsync(ms, ct),
+                OnMacroProgress,
+                token,
+                pause: pause);
 
             completed = true;
-            UpdateStatus($"命令执行完毕（共 {plan.Steps.Count} 步）");
         }
         catch (Exception) when (token.IsCancellationRequested)
         {
             // 用户点击“停止”或按 Esc：无论是取消等待还是重启会话导致的异常，都按“已停止”处理。
-            UpdateStatus("已停止");
+            SetStatusNotice(StatusNotice.Stopped);
         }
         catch (Exception ex)
         {
-            UpdateStatus("执行中断");
             errorMessage = ex.Message;
         }
         finally
         {
+            // 宏结束、停止或出错后关闭串口（每次 Run 重新打开并检查能否打开）。
+            serialPort?.Dispose();
+            serialPort = null;
+
             if (ReferenceEquals(_macroCts, cts))
             {
                 _macroCts = null;
+            }
+
+            if (ReferenceEquals(_macroPause, pause))
+            {
+                _macroPause = null;
             }
 
             cts.Dispose();
 
             if (!_closing)
             {
+                ClearCurrentRowHighlight();
                 SetRunningState(false);
             }
         }
@@ -1265,13 +1821,158 @@ public sealed class MainForm : Form
         {
             MessageBox.Show(
                 this,
-                $"执行中断：{errorMessage}",
-                "CMD 宏",
+                T($"执行中断：{errorMessage}", $"Execution interrupted: {errorMessage}"),
+                T("CMD 宏", "CMD Macro"),
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Error);
         }
 
         _commandInput.Focus();
+    }
+
+    private string FormatSerialOpenedLog(SerialPortConnection port) => T(
+        $"[已打开串口 {port.PortName}（{port.BaudRate} 波特率，8N1）]\n",
+        $"[Opened serial port {port.PortName} ({port.BaudRate} baud, 8N1)]\n");
+
+    private string FormatSerialSentLog(string portName, SerialCommand serial)
+    {
+        if (serial.Kind == SerialPayloadKind.Hex)
+        {
+            string hex = string.Join(" ", serial.Bytes.Select(b => b.ToString("X2", CultureInfo.InvariantCulture)));
+            return T(
+                $"[串口 {portName}] 已发送 HEX: {hex}（{serial.Bytes.Length} 字节）\n",
+                $"[Serial {portName}] Sent HEX: {hex} ({serial.Bytes.Length} bytes)\n");
+        }
+
+        return T(
+            $"[串口 {portName}] 已发送 ASCII: {serial.Payload}（{serial.Bytes.Length} 字节）\n",
+            $"[Serial {portName}] Sent ASCII: {serial.Payload} ({serial.Bytes.Length} bytes)\n");
+    }
+
+    private void PauseClicked()
+    {
+        if (!_runningMacro || _closing || _macroPause is null)
+        {
+            return;
+        }
+
+        if (!_macroPause.IsPaused)
+        {
+            _macroPause.Pause();
+            _pausedMacro = true;
+            ApplyControlStates();
+            SetStatusNotice(StatusNotice.Paused);
+        }
+        else
+        {
+            _macroPause.Resume();
+            _pausedMacro = false;
+            ApplyControlStates();
+            SetStatusNotice(StatusNotice.None);
+        }
+    }
+
+    private void OnMacroProgress(MacroProgress progress)
+    {
+        if (_closing || IsDisposed)
+        {
+            return;
+        }
+
+        if (InvokeRequired)
+        {
+            try
+            {
+                BeginInvoke(() => OnMacroProgress(progress));
+            }
+            catch (InvalidOperationException)
+            {
+                // 窗口正在关闭
+            }
+
+            return;
+        }
+
+        if (!_runningMacro)
+        {
+            return;
+        }
+
+        int rowIndex = progress.Step.RowNumber - 1;
+        string actualDelay = progress.DelayMs.ToString(CultureInfo.InvariantCulture);
+
+        // Executing 与 Waiting 进度都携带本步随机延时：命令一开始执行就立即显示“实际延时值”，
+        // 命令执行期间、等待期间以及循环的每一轮都能看到当前步骤的实际延时。
+        HighlightCurrentRow(rowIndex);
+        SetActualDelayCell(rowIndex, actualDelay);
+    }
+
+    private void PrepareGridForRun()
+    {
+        ClearCurrentRowHighlight();
+        foreach (DataGridViewRow row in _grid.Rows)
+        {
+            row.Cells[ColActualDelay].Value = string.Empty;
+        }
+    }
+
+    private void SetActualDelayCell(int rowIndex, string text)
+    {
+        if (rowIndex < 0 || rowIndex >= _grid.Rows.Count)
+        {
+            return;
+        }
+
+        _grid.Rows[rowIndex].Cells[ColActualDelay].Value = text;
+    }
+
+    private void HighlightCurrentRow(int rowIndex)
+    {
+        if (rowIndex < 0 || rowIndex >= _grid.Rows.Count)
+        {
+            ClearCurrentRowHighlight();
+            return;
+        }
+
+        if (_highlightedRowIndex == rowIndex)
+        {
+            return;
+        }
+
+        ClearCurrentRowHighlight();
+
+        DataGridViewRow row = _grid.Rows[rowIndex];
+        row.DefaultCellStyle.BackColor = Color.FromArgb(254, 243, 199);
+        row.DefaultCellStyle.ForeColor = Color.FromArgb(120, 53, 15);
+        row.DefaultCellStyle.SelectionBackColor = Color.FromArgb(253, 230, 138);
+        row.DefaultCellStyle.SelectionForeColor = Color.FromArgb(120, 53, 15);
+        _highlightedRowIndex = rowIndex;
+
+        if (!row.Displayed)
+        {
+            try
+            {
+                _grid.FirstDisplayedScrollingRowIndex = rowIndex;
+            }
+            catch (InvalidOperationException)
+            {
+                // 网格尚未完成布局时忽略滚动请求
+            }
+        }
+    }
+
+    private void ClearCurrentRowHighlight()
+    {
+        if (_highlightedRowIndex >= 0 && _highlightedRowIndex < _grid.Rows.Count)
+        {
+            DataGridViewCellStyle style = _grid.Rows[_highlightedRowIndex].DefaultCellStyle;
+            style.BackColor = Color.Empty;
+            style.ForeColor = Color.Empty;
+            style.SelectionBackColor = Color.Empty;
+            style.SelectionForeColor = Color.Empty;
+        }
+
+        _highlightedRowIndex = -1;
     }
 
     private void StopClicked()
@@ -1281,23 +1982,22 @@ public sealed class MainForm : Form
             return;
         }
 
+        _pauseButton.Enabled = false;
         _stopButton.Enabled = false;
-        UpdateStatus("正在停止并重启终端...");
         _macroCts.Cancel();
 
         // 被停止的命令可能正阻塞在输入读取上（例如 pause），仅取消等待不够，
         // 因此直接结束旧会话并换一个新 cmd。
-        AppendTerminalText("[已停止，正在重新启动 cmd...]\n");
+        AppendTerminalText(T("[已停止，正在重新启动 cmd...]\n", "[Stopped; restarting cmd...]\n"));
         RestartSession();
     }
 
     private void ShowValidationErrors(IReadOnlyList<ValidationIssue> errors)
     {
-        UpdateStatus($"校验失败：发现 {errors.Count} 个问题");
-
         const int maxShown = 20;
         var builder = new StringBuilder();
-        builder.Append("无法执行，请先修正以下问题：").Append(Environment.NewLine).Append(Environment.NewLine);
+        builder.Append(T("无法执行，请先修正以下问题：", "Cannot run. Fix the following issues first:"))
+            .Append(Environment.NewLine).Append(Environment.NewLine);
         for (int i = 0; i < errors.Count && i < maxShown; i++)
         {
             builder.Append("• ").Append(errors[i].Display).Append(Environment.NewLine);
@@ -1305,13 +2005,14 @@ public sealed class MainForm : Form
 
         if (errors.Count > maxShown)
         {
-            builder.Append("……另有 ").Append(errors.Count - maxShown).Append(" 个问题未列出。").Append(Environment.NewLine);
+            builder.Append(T($"……另有 {errors.Count - maxShown} 个问题未列出。", $"...and {errors.Count - maxShown} more issue(s) not listed."))
+                .Append(Environment.NewLine);
         }
 
         MessageBox.Show(
             this,
             builder.ToString().TrimEnd(),
-            "宏校验失败",
+            T("宏校验失败", "Macro Validation Failed"),
             MessageBoxButtons.OK,
             MessageBoxIcon.Warning);
 
@@ -1322,46 +2023,48 @@ public sealed class MainForm : Form
             _grid.CurrentCell = _grid.Rows[rowNumber - 1].Cells[column];
             _grid.Focus();
         }
+        else if (errors.Any(e => e.Field == MacroField.SerialPort))
+        {
+            _serialPortInput.Focus();
+            _serialPortInput.SelectAll();
+        }
     }
 
     private static int ColumnIndexForField(string field) => field switch
     {
-        MacroField.Id => ColId,
-        MacroField.Command => ColCommand,
-        MacroField.Min => ColMin,
-        MacroField.Max => ColMax,
-        MacroField.Next => ColNext,
+        var f when f == MacroField.Id => ColId,
+        var f when f == MacroField.Command => ColCommand,
+        var f when f == MacroField.Min => ColMin,
+        var f when f == MacroField.Max => ColMax,
+        var f when f == MacroField.Next => ColNext,
         _ => ColCommand,
     };
 
     private void ShowCompletion(ExecutionPlan plan)
     {
         string order = string.Join(" → ", plan.Steps.Select(s => s.Id));
+        int stepCount = plan.Steps.Count;
         var builder = new StringBuilder();
-        builder.Append("命令执行完毕。").Append(Environment.NewLine).Append(Environment.NewLine);
-        builder.Append("共执行 ").Append(plan.Steps.Count).Append(" 条命令。").Append(Environment.NewLine);
-        builder.Append("执行顺序：").Append(order).Append(Environment.NewLine);
-        builder.Append("每条命令后的随机等待（含最后一步）均已完成。");
+        builder.Append(T("命令执行完毕。", "Execution complete.")).Append(Environment.NewLine).Append(Environment.NewLine);
+        builder.Append(T($"共执行 {stepCount} 条命令。", $"Executed {stepCount} command(s).")).Append(Environment.NewLine);
+        builder.Append(T($"执行顺序：{order}", $"Execution order: {order}")).Append(Environment.NewLine);
+        builder.Append(T(
+            "每条命令后的随机等待（含最后一步）均已完成。",
+            "The random wait after every command (including the last step) has finished."));
 
         if (plan.UnreferencedRowNumbers.Count > 0)
         {
             builder.Append(Environment.NewLine).Append(Environment.NewLine);
-            builder.Append("提示：第 ")
-                .Append(string.Join("、", plan.UnreferencedRowNumbers))
-                .Append(" 行未被引用，未执行。");
+            builder.Append(T(
+                $"提示：第 {string.Join("、", plan.UnreferencedRowNumbers)} 行未被引用，未执行。",
+                $"Note: row(s) {string.Join(", ", plan.UnreferencedRowNumbers)} were not referenced and were not executed."));
         }
 
         MessageBox.Show(
             this,
             builder.ToString(),
-            "CMD 宏",
+            T("CMD 宏", "CMD Macro"),
             MessageBoxButtons.OK,
             MessageBoxIcon.Information);
-    }
-
-    private static string Shorten(string text, int maxLength)
-    {
-        string singleLine = text.Replace('\r', ' ').Replace('\n', ' ').Trim();
-        return singleLine.Length <= maxLength ? singleLine : singleLine[..maxLength] + "…";
     }
 }

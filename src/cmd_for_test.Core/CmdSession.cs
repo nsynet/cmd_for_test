@@ -24,6 +24,8 @@ public sealed class CmdSessionExitedException : Exception
 /// </summary>
 public sealed class CmdSession : IDisposable
 {
+    private static string T(string chinese, string english) => UiText.Pick(chinese, english);
+
     private readonly object _gate = new();
     private readonly object _writeLock = new();
     private readonly object _emitLock = new();
@@ -101,7 +103,7 @@ public sealed class CmdSession : IDisposable
         var process = new Process { StartInfo = startInfo };
         if (!process.Start())
         {
-            throw new InvalidOperationException("无法启动 cmd.exe");
+            throw new InvalidOperationException(T("无法启动 cmd.exe", "Failed to start cmd.exe"));
         }
 
         _process = process;
@@ -120,7 +122,7 @@ public sealed class CmdSession : IDisposable
 
         if (!IsRunning)
         {
-            throw new CmdSessionExitedException("cmd 进程未运行");
+            throw new CmdSessionExitedException(T("cmd 进程未运行", "cmd process is not running"));
         }
 
         string line = command ?? string.Empty;
@@ -140,7 +142,7 @@ public sealed class CmdSession : IDisposable
 
         if (!IsRunning)
         {
-            throw new CmdSessionExitedException("cmd 进程未运行");
+            throw new CmdSessionExitedException(T("cmd 进程未运行", "cmd process is not running"));
         }
 
         string marker = "__CMDMACRO_" + Guid.NewGuid().ToString("N") + "__";
@@ -150,7 +152,9 @@ public sealed class CmdSession : IDisposable
         {
             if (_activeMarkerCompletion is not null)
             {
-                throw new InvalidOperationException("已有宏命令正在执行，不能同时执行第二条");
+                throw new InvalidOperationException(T(
+                    "已有宏命令正在执行，不能同时执行第二条",
+                    "A macro command is already running; cannot run another at the same time"));
             }
 
             _activeMarker = marker;
@@ -271,7 +275,7 @@ public sealed class CmdSession : IDisposable
             Stream? stdin = _stdin;
             if (stdin is null)
             {
-                throw new CmdSessionExitedException("cmd 输入流不可用");
+                throw new CmdSessionExitedException(T("cmd 输入流不可用", "cmd input stream is unavailable"));
             }
 
             try
@@ -281,7 +285,7 @@ public sealed class CmdSession : IDisposable
             }
             catch (Exception ex) when (ex is IOException or ObjectDisposedException)
             {
-                throw new CmdSessionExitedException("无法向 cmd 发送命令：" + ex.Message);
+                throw new CmdSessionExitedException(T("无法向 cmd 发送命令：", "Failed to send command to cmd: ") + ex.Message);
             }
         }
     }
@@ -328,7 +332,7 @@ public sealed class CmdSession : IDisposable
         {
             if (!_disposed && !HasExitedSafe(process))
             {
-                EmitRaw($"\n[读取 cmd 输出出错：{ex.Message}]\n");
+                EmitRaw(T($"\n[读取 cmd 输出出错：{ex.Message}]\n", $"\n[Error reading cmd output: {ex.Message}]\n"));
             }
         }
     }
@@ -362,7 +366,7 @@ public sealed class CmdSession : IDisposable
         {
             if (!_disposed && !HasExitedSafe(process))
             {
-                RaiseOutput($"\n[读取 cmd 错误输出出错：{ex.Message}]\n");
+                RaiseOutput(T($"\n[读取 cmd 错误输出出错：{ex.Message}]\n", $"\n[Error reading cmd stderr: {ex.Message}]\n"));
             }
         }
     }
@@ -483,10 +487,11 @@ public sealed class CmdSession : IDisposable
         }
 
         FlushCarryCarriageReturn();
-        RaiseOutput($"\n[cmd 进程已退出（退出代码 {exitCode}）]\n");
+        RaiseOutput(T($"\n[cmd 进程已退出（退出代码 {exitCode}）]\n", $"\n[cmd process exited (exit code {exitCode})]\n"));
 
-        pending?.TrySetException(new CmdSessionExitedException(
-            $"cmd 进程已退出（退出代码 {exitCode}），上一条命令可能未执行完成"));
+        pending?.TrySetException(new CmdSessionExitedException(T(
+            $"cmd 进程已退出（退出代码 {exitCode}），上一条命令可能未执行完成",
+            $"cmd process exited (exit code {exitCode}); the previous command may not have completed")));
 
         try
         {
