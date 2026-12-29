@@ -11,13 +11,15 @@
 using System;
 using System.Reflection;
 
-[assembly: System.Reflection.AssemblyCompanyAttribute("cmd_for_test.Core")]
+[assembly: System.Reflection.AssemblyCompanyAttribute("cmd_for_test")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0")]
-[assembly: System.Reflection.AssemblyProductAttribute("cmd_for_test.Core")]
-[assembly: System.Reflection.AssemblyTitleAttribute("cmd_for_test.Core")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+9aa81f215dd9081df12254e75e64bf430797526c")]
+[assembly: System.Reflection.AssemblyProductAttribute("cmd_for_test")]
+[assembly: System.Reflection.AssemblyTitleAttribute("cmd_for_test")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]
+[assembly: System.Runtime.Versioning.TargetPlatformAttribute("Windows7.0")]
+[assembly: System.Runtime.Versioning.SupportedOSPlatformAttribute("Windows7.0")]
 
 // 由 MSBuild WriteCodeFragment 类生成。
 

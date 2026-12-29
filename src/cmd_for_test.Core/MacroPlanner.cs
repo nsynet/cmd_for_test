@@ -6,35 +6,43 @@ namespace CmdForTest.Core;
 /// 校验右侧输入的步骤并生成执行计划。
 ///
 /// 执行语义：
-///  1. 编号 0（含空白编号）：编号 0 的步骤最先执行，且全部按表格顺序依次执行。
-///     - 命令字符串非空的编号 0 行是可执行步骤，按表格从上到下的顺序串联执行；
-///       这些行不按“下一个编号”跳转，该列不校验、不影响执行，等待时间仍按规则校验并生效。
-///     - 命令字符串空白（或纯空格）的编号 0 行视为占位行，直接跳过、不校验，计为未引用行。
-///  2. 正编号（>= 1）：编号 0 的步骤（若有）执行完后，若存在正编号步骤，则优先从编号 1 开始；
-///     若不存在编号 1，则取大于等于 1 的最小可用正编号。
-///     相同正编号可以出现多行，只有表格中最靠上（行号最小）的一行作为该编号的执行步骤；
-///     其余同编号行直接跳过并计为未执行，不报重复编号错误。
-///  3. 后继（正编号步骤）：执行“下一个编号”指定的编号。
-///     - “下一个编号”空白时，默认按“当前编号 + 1”作为目标编号；
-///     - 若目标编号不存在，则自动跳到“大于当前编号的最小可用正编号”；
-///     - 指定的编号为 0 且存在可执行的编号 0 步骤时，回到第一条编号 0 步骤（再次按顺序执行编号 0 步骤，
-///       然后回到正编号起点，可形成循环）；
-///     - 若目标编号不存在且后面没有更大的可用正编号：空白默认时视为正常结束；显式填写时则报错。
-///  4. 结束：正编号步骤的“下一个编号”为 -1；或“下一个编号”空白且后面没有更大的可用正编号时自动结束；
-///     只有编号 0 步骤时，最后一条编号 0 步骤执行完自动结束；
-///     显式填写的缺失编号不会自动结束。
-///  5. 等待时间：最小等待/最大等待空白时均按 1000 ms 处理；显式填写时必须为不小于 0 的整数，
-///     且最大等待不能小于最小等待。
-///  6. 只校验“计划内可达”的步骤；未引用的正编号行、编号 0 空白占位行、命令编号为 -1 的跳过行以及同编号被跳过的
-///     重复正编号行不执行，其命令/等待/下一个编号允许空白或不合法。所有行的编号都必须为空白、-1（表示跳过）
-///     或非负整数；-1 不是可执行编号，也不是后继目标（“下一个编号”列的 -1 仍表示结束）。
-///  7. 允许循环：后继指回已走过的步骤（包括指向自己或通过“下一个编号 0”回到编号 0 步骤）时，
-///     生成循环计划并持续执行，直到用户停止（停止 / Esc）。循环引用不再视为校验错误。
+///  1. 顺序执行：从表格第 1 行起逐行向下执行，没有命令编号。
+///     命令行非空的行是可执行步骤，按 [最小等待, 最大等待] 随机等待后继续下一行。
+///     命令行留空的行是标记/占位行：直接跳过，不校验等待、不执行，计入未执行行。
+///  2. 跳转关键字：只允许留空（普通行）、RANDOM、_LOOP、GOTO_LOOP（去除首尾空白后不区分大小写）；
+///     其他任何字符串都作为无效关键字报错。关键字列不能同时填写两个关键字。
+///  3. 循环（_LOOP / GOTO_LOOP）：
+///     - 跳转关键字为 _LOOP 的行标记循环起始行，跳转关键字为 GOTO_LOOP 的行标记循环回跳行；
+///     - 两者必须成对出现、各只能出现一次，且 _LOOP 必须位于 GOTO_LOOP 之前，否则报错；
+///     - 第 1 行到 _LOOP 行之前的行按顺序只执行一次；从 _LOOP 行开始，依次执行到 GOTO_LOOP 行（含两端）
+///       形成循环体；GOTO_LOOP 行的命令（如有）执行并等待后，下一次回到 _LOOP 行继续循环，
+///       直到用户点击停止或按 Esc；
+///     - _LOOP / GOTO_LOOP 行的命令可以留空：此时该行只是纯控制标记行（不执行命令、不校验等待），
+///       循环从 _LOOP 之后的第一条可执行命令开始、在 GOTO_LOOP 之前最后一条可执行命令执行后回到循环起点；
+///     - 循环体内必须至少有一条可执行命令，否则作为全局错误报错；
+///     - GOTO_LOOP 之后的行不可达：不执行、不校验等待，但关键字的白名单/成对/重复等结构规则仍对整个表格校验。
+///  4. RANDOM 随机组：跳转关键字为 RANDOM（不区分大小写）的行属于随机组；表格中连续若干行都为 RANDOM 时组成同一个随机组。
+///     运行时每次到达该组，组内各命令按随机顺序各执行一次（一组 N 条命令执行 N 次，顺序随机），
+///     然后继续执行组后面的行（循环再次到达该组时重新随机）。RANDOM 行的命令不能为空。
+///  5. 等待时间：可执行步骤的最小等待/最大等待空白时均按 1000 ms 处理；显式填写时必须为不小于 0 的整数，
+///     且最大等待不能小于最小等待。纯标记/空白占位行（命令留空）与 GOTO_LOOP 之后不可达的行不校验等待。
+///  6. 校验范围与顺序：先校验结构规则（跳转关键字白名单、_LOOP / GOTO_LOOP 配对/重复/顺序、RANDOM 行命令非空），
+///     结构错误按行号排序并优先返回；再校验执行计划内可达可执行步骤的等待时间；然后检查循环体内是否有可执行命令；
+///     最后展开执行步骤。
 /// </summary>
 public static class MacroPlanner
 {
     /// <summary>最小/最大等待留空时使用的默认值：1000 ms（1 秒）。</summary>
     public const int DefaultWaitMs = 1000;
+
+    /// <summary>随机组保留字：跳转关键字为该值（不区分大小写）的行属于 RANDOM 随机组。</summary>
+    public const string RandomKeyword = "RANDOM";
+
+    /// <summary>循环起始行关键字：标记循环从该行开始（不区分大小写）。</summary>
+    public const string LoopStartKeyword = "_LOOP";
+
+    /// <summary>循环回跳行关键字：该行命令执行并等待后跳回 _LOOP 行继续循环（不区分大小写）。</summary>
+    public const string LoopEndKeyword = "GOTO_LOOP";
 
     private static string T(string chinese, string english) => UiText.Pick(chinese, english);
 
@@ -48,375 +56,383 @@ public static class MacroPlanner
             {
                 new ValidationIssue(
                     null,
-                    T("宏步骤", "Macro Steps"),
-                    T("至少需要一条命令，请先添加步骤", "At least one command is required; add a step first")),
+                    MacroField.MacroSteps,
+                    T("至少需要一条命令，请先添加命令行", "At least one command is required; add a step first")),
             });
         }
 
         var errors = new List<ValidationIssue>();
-
-        // ---------- 第一遍：全局校验编号列（空白按编号 0 处理；正编号允许重复） ----------
         var parsed = new List<ParsedRow>(rows.Count);
-        foreach (var row in rows)
+        var loopStartIndexes = new List<int>();
+        var loopEndIndexes = new List<int>();
+
+        // ---------- 第一遍：分类，并校验跳转关键字白名单 / RANDOM 行 ----------
+        for (int i = 0; i < rows.Count; i++)
         {
-            string rawId = (row.Id ?? string.Empty).Trim();
-            int id;
-            if (rawId.Length == 0)
+            MacroRowData row = rows[i];
+            string command = (row.Command ?? string.Empty).Trim();
+            string min = row.Min ?? string.Empty;
+            string max = row.Max ?? string.Empty;
+            string keyword = (row.Keyword ?? string.Empty).Trim();
+
+            KeywordKind keywordKind = KeywordKind.Normal;
+            if (keyword.Length > 0)
             {
-                id = 0;
-            }
-            else if (!int.TryParse(rawId, NumberStyles.Integer, CultureInfo.InvariantCulture, out id))
-            {
-                errors.Add(new ValidationIssue(
-                    row.RowNumber,
-                    MacroField.Id,
-                    T($"编号必须是整数（当前为“{Shorten(rawId)}”）", $"ID must be an integer (currently \"{Shorten(rawId)}\")")));
-                continue;
-            }
-            else if (id < -1)
-            {
-                errors.Add(new ValidationIssue(
-                    row.RowNumber,
-                    MacroField.Id,
-                    T(
-                        $"编号必须大于或等于 -1（-1 表示跳过，当前为 {id}）",
-                        $"ID must be greater than or equal to -1 (-1 skips the row; currently {id})")));
-                continue;
+                if (keyword.Equals(RandomKeyword, StringComparison.OrdinalIgnoreCase))
+                {
+                    keywordKind = KeywordKind.Random;
+                }
+                else if (keyword.Equals(LoopStartKeyword, StringComparison.OrdinalIgnoreCase))
+                {
+                    keywordKind = KeywordKind.LoopStart;
+                    loopStartIndexes.Add(i);
+                }
+                else if (keyword.Equals(LoopEndKeyword, StringComparison.OrdinalIgnoreCase))
+                {
+                    keywordKind = KeywordKind.LoopEnd;
+                    loopEndIndexes.Add(i);
+                }
+                else
+                {
+                    errors.Add(new ValidationIssue(
+                        row.RowNumber,
+                        MacroField.Keyword,
+                        T(
+                            $"无效的跳转关键字“{Shorten(keyword)}”：只允许 RANDOM、_LOOP、GOTO_LOOP（留空表示普通行）",
+                            $"Invalid jump keyword \"{Shorten(keyword)}\": only RANDOM, _LOOP, and GOTO_LOOP are allowed (leave blank for a normal row)")));
+                }
             }
 
-            parsed.Add(new ParsedRow(
-                row.RowNumber,
-                id,
-                row.Command ?? string.Empty,
-                row.Min ?? string.Empty,
-                row.Max ?? string.Empty,
-                row.Next ?? string.Empty));
+            if (keywordKind == KeywordKind.Random && command.Length == 0)
+            {
+                errors.Add(new ValidationIssue(
+                    row.RowNumber,
+                    MacroField.Command,
+                    T("RANDOM 行的命令字符串不能为空", "A RANDOM row must have a non-blank command")));
+            }
+
+            parsed.Add(new ParsedRow(row.RowNumber, command, min, max, keyword, keywordKind));
+        }
+
+        // ---------- 第二遍：_LOOP / GOTO_LOOP 的重复、成对与顺序检查 ----------
+        if (loopStartIndexes.Count > 1)
+        {
+            int firstRow = parsed[loopStartIndexes[0]].RowNumber;
+            for (int k = 1; k < loopStartIndexes.Count; k++)
+            {
+                errors.Add(new ValidationIssue(
+                    parsed[loopStartIndexes[k]].RowNumber,
+                    MacroField.Keyword,
+                    T(
+                        $"跳转关键字“_LOOP”重复（第 {firstRow} 行已使用，只能出现一次）",
+                        $"Jump keyword \"_LOOP\" is duplicated (already used on row {firstRow}; it can appear only once)")));
+            }
+        }
+
+        if (loopEndIndexes.Count > 1)
+        {
+            int firstRow = parsed[loopEndIndexes[0]].RowNumber;
+            for (int k = 1; k < loopEndIndexes.Count; k++)
+            {
+                errors.Add(new ValidationIssue(
+                    parsed[loopEndIndexes[k]].RowNumber,
+                    MacroField.Keyword,
+                    T(
+                        $"跳转关键字“GOTO_LOOP”重复（第 {firstRow} 行已使用，只能出现一次）",
+                        $"Jump keyword \"GOTO_LOOP\" is duplicated (already used on row {firstRow}; it can appear only once)")));
+            }
+        }
+
+        if (loopStartIndexes.Count == 0 && loopEndIndexes.Count > 0)
+        {
+            errors.Add(new ValidationIssue(
+                parsed[loopEndIndexes[0]].RowNumber,
+                MacroField.Keyword,
+                T(
+                    "跳转关键字“GOTO_LOOP”缺少配对的“_LOOP”行（两者必须成对出现）",
+                    "Jump keyword \"GOTO_LOOP\" has no matching \"_LOOP\" row (they must be used as a pair)")));
+        }
+        else if (loopEndIndexes.Count == 0 && loopStartIndexes.Count > 0)
+        {
+            errors.Add(new ValidationIssue(
+                parsed[loopStartIndexes[0]].RowNumber,
+                MacroField.Keyword,
+                T(
+                    "跳转关键字“_LOOP”缺少配对的“GOTO_LOOP”行（两者必须成对出现）",
+                    "Jump keyword \"_LOOP\" has no matching \"GOTO_LOOP\" row (they must be used as a pair)")));
+        }
+        else if (loopStartIndexes.Count > 0 && loopEndIndexes.Count > 0 && loopStartIndexes[0] > loopEndIndexes[0])
+        {
+            errors.Add(new ValidationIssue(
+                parsed[loopStartIndexes[0]].RowNumber,
+                MacroField.Keyword,
+                T(
+                    $"跳转关键字“_LOOP”必须位于“GOTO_LOOP”之前（“GOTO_LOOP”在第 {parsed[loopEndIndexes[0]].RowNumber} 行）",
+                    $"Jump keyword \"_LOOP\" must appear before \"GOTO_LOOP\" (\"GOTO_LOOP\" is on row {parsed[loopEndIndexes[0]].RowNumber})")));
         }
 
         if (errors.Count > 0)
         {
-            return PlanResult.Fail(errors);
+            return PlanResult.Fail(SortByRow(errors));
         }
 
-        // ---------- 第二遍：分类 ----------
-        // 编号 -1：表示跳过该行。完全不参与执行计划，不校验命令/等待/下一个编号，计为未引用行。
-        // 编号 0（含空白编号）：
-        //   - 命令非空的行全部作为可执行步骤，按表格顺序依次执行（不按“下一个编号”跳转）；
-        //   - 命令空白的行是默认/占位行，直接跳过、不校验，计为未引用行。
-        // 正编号（>= 1）重复时，按表格顺序只保留最靠上的一行作为该编号的执行行，其余同编号行跳过并计为未执行。
-        var zeroRows = new List<ParsedRow>();
-        var positiveMap = new Dictionary<int, ParsedRow>();
-        foreach (ParsedRow row in parsed)
+        // 结构检查通过后，_LOOP / GOTO_LOOP 要么都不存在，要么各恰好一条且 _LOOP 在前。
+        bool hasLoop = loopStartIndexes.Count == 1 && loopEndIndexes.Count == 1;
+        int loopStartRowIndex = hasLoop ? loopStartIndexes[0] : -1;
+        int loopEndRowIndex = hasLoop ? loopEndIndexes[0] : -1;
+
+        // ---------- 第三遍：分类并构建“块”（单个非 RANDOM 行；或连续 RANDOM 行组成的一个随机组） ----------
+        var kinds = new ParsedRowKind[rows.Count];
+        for (int i = 0; i < rows.Count; i++)
         {
-            if (row.Id == -1)
+            ParsedRow row = parsed[i];
+            if (row.KeywordKind == KeywordKind.Random)
             {
-                continue;
+                kinds[i] = ParsedRowKind.Random;
             }
-
-            if (row.Id == 0)
+            else if (row.Command.Length > 0)
             {
-                if (row.Command.Trim().Length > 0)
-                {
-                    zeroRows.Add(row);
-                }
-            }
-            else if (!positiveMap.ContainsKey(row.Id))
-            {
-                positiveMap.Add(row.Id, row);
-            }
-        }
-
-        if (zeroRows.Count == 0 && positiveMap.Count == 0)
-        {
-            errors.Add(new ValidationIssue(
-                null,
-                MacroField.Id,
-                T(
-                    "没有可执行的步骤：请至少填写一条非空命令（命令编号可为 0 或更大）",
-                    "No executable steps: enter at least one non-blank command (command IDs may be 0 or higher)")));
-            return PlanResult.Fail(errors);
-        }
-
-        int? positiveStartId = null;
-        if (positiveMap.Count > 0)
-        {
-            positiveStartId = positiveMap.ContainsKey(1) ? 1 : positiveMap.Keys.Min();
-        }
-
-        // ---------- 第三遍：从起点沿后继遍历“计划执行的步骤” ----------
-        // 起点：存在可执行的编号 0 步骤时从第一条编号 0 步骤开始（随后按表格顺序执行全部编号 0 步骤，
-        // 再接正编号起点）；否则直接从正编号起点开始。
-        PlanNode? current = zeroRows.Count > 0
-            ? new PlanNode(IsZeroStep: true, Value: 0)
-            : positiveStartId is int startId ? new PlanNode(IsZeroStep: false, Value: startId) : null;
-
-        var visitedNodes = new HashSet<PlanNode>();
-        var executedRows = new HashSet<int>();
-        var pendingSteps = new List<PendingStep>();
-        bool isLooping = false;
-
-        while (current is PlanNode node)
-        {
-            // 后继指回已走过的步骤：允许循环执行，不再作为校验错误。
-            if (!visitedNodes.Add(node))
-            {
-                isLooping = true;
-                break;
-            }
-
-            ParsedRow row = node.IsZeroStep ? zeroRows[node.Value] : positiveMap[node.Value];
-            executedRows.Add(row.RowNumber);
-            int errorsBeforeRow = errors.Count;
-
-            string command = row.Command.Trim();
-            if (command.Length == 0)
-            {
-                // 只有正编号步骤可能走到这里：编号 0 空白命令行已在分类时作为占位行跳过。
-                errors.Add(new ValidationIssue(row.RowNumber, MacroField.Command, T("不能为空", "Cannot be blank")));
-            }
-
-            int? min = ParseWait(
-                row.Min,
-                row.RowNumber,
-                MacroField.Min,
-                T("最小等待时间", "Min wait"),
-                errors);
-            int? max = ParseWait(
-                row.Max,
-                row.RowNumber,
-                MacroField.Max,
-                T("最大等待时间", "Max wait"),
-                errors);
-
-            if (min.HasValue && max.HasValue && max.Value < min.Value)
-            {
-                errors.Add(new ValidationIssue(
-                    row.RowNumber,
-                    MacroField.Max,
-                    T(
-                        $"最大等待（{max.Value}）不能小于最小等待（{min.Value}）",
-                        $"Max wait ({max.Value}) cannot be less than min wait ({min.Value})")));
-            }
-
-            int nextId;
-            int resolvedNextId;
-            bool isLast;
-            bool nextResolved;
-            PlanNode? nextNode = null;
-
-            if (node.IsZeroStep)
-            {
-                // 编号 0 的步骤不读取、不校验“下一个编号”列，只按表格顺序串联；
-                // 最后一条编号 0 步骤之后，有正编号步骤则接正编号起点，否则正常结束。
-                nextResolved = true;
-                if (node.Value + 1 < zeroRows.Count)
-                {
-                    nextId = 0;
-                    resolvedNextId = 0;
-                    isLast = false;
-                    nextNode = new PlanNode(IsZeroStep: true, Value: node.Value + 1);
-                }
-                else if (positiveStartId is int positiveStart)
-                {
-                    nextId = positiveStart;
-                    resolvedNextId = positiveStart;
-                    isLast = false;
-                    nextNode = new PlanNode(IsZeroStep: false, Value: positiveStart);
-                }
-                else
-                {
-                    nextId = -1;
-                    resolvedNextId = -1;
-                    isLast = true;
-                }
+                kinds[i] = ParsedRowKind.Command;
             }
             else
             {
-                int currentId = node.Value;
-                // 空白“下一个编号”默认继续“当前编号 + 1”；非空白仍按显式规则校验。
-                bool nextBlank = row.Next.Trim().Length == 0;
-                int? requestedNext = null;
-                if (nextBlank)
-                {
-                    long defaultNext = (long)currentId + 1;
-                    if (defaultNext <= int.MaxValue)
-                    {
-                        requestedNext = (int)defaultNext;
-                    }
-                }
-                else
-                {
-                    requestedNext = ParseNext(row.Next, row.RowNumber, errors);
-                }
-
-                nextId = requestedNext ?? -1;
-                resolvedNextId = -1;
-                isLast = false;
-                nextResolved = false;
-
-                if (nextBlank)
-                {
-                    // 空白默认按“当前编号 + 1”继续；该编号不存在时回落到更大的最小可用正编号；
-                    // 后面没有更大的可用编号时，空白默认视为在此步骤后正常结束（不报错）。
-                    if (requestedNext.HasValue && TryResolvePositiveNext(currentId, requestedNext.Value, positiveMap, out int targetId))
-                    {
-                        resolvedNextId = targetId;
-                        nextNode = new PlanNode(IsZeroStep: false, Value: targetId);
-                        nextResolved = true;
-                    }
-                    else
-                    {
-                        isLast = true;
-                        resolvedNextId = -1;
-                        nextResolved = true;
-                    }
-                }
-                else if (requestedNext == -1)
-                {
-                    isLast = true;
-                    resolvedNextId = -1;
-                    nextResolved = true;
-                }
-                else if (requestedNext.HasValue)
-                {
-                    int wanted = requestedNext.Value;
-                    if (wanted == 0 && zeroRows.Count > 0)
-                    {
-                        // 正编号步骤显式填写 0：回到第一条可执行的编号 0 步骤。
-                        resolvedNextId = 0;
-                        nextNode = new PlanNode(IsZeroStep: true, Value: 0);
-                        nextResolved = true;
-                    }
-                    else if (TryResolvePositiveNext(currentId, wanted, positiveMap, out int targetId))
-                    {
-                        resolvedNextId = targetId;
-                        nextNode = new PlanNode(IsZeroStep: false, Value: targetId);
-                        nextResolved = true;
-                    }
-                    else
-                    {
-                        errors.Add(new ValidationIssue(
-                            row.RowNumber,
-                            MacroField.Next,
-                            T(
-                                $"编号 {wanted} 不存在，且没有比编号 {currentId} 更大的可用编号可继续",
-                                $"ID {wanted} does not exist, and there is no available ID greater than {currentId} to continue")));
-                    }
-                }
+                kinds[i] = ParsedRowKind.Marker;
             }
-
-            bool rowValid = errors.Count == errorsBeforeRow;
-            if (rowValid && nextResolved)
-            {
-                pendingSteps.Add(new PendingStep(
-                    node,
-                    row.RowNumber,
-                    row.Id,
-                    command,
-                    min!.Value,
-                    max!.Value,
-                    nextId,
-                    resolvedNextId,
-                    isLast,
-                    nextNode));
-            }
-
-            // “下一个编号”本身非法，或显式编号缺失且无可用回落目标时，无法可靠地继续遍历。
-            if (!nextResolved)
-            {
-                break;
-            }
-
-            if (isLast)
-            {
-                break;
-            }
-
-            current = nextNode;
         }
 
-        // 未执行的行：命令编号为 -1 的跳过行、编号 0 空白命令占位行、不可达的正编号行，以及同正编号但被跳过的重复行，均列为未执行。
-        List<int> unreferencedRows = parsed
+        var blocks = new List<Block>();
+        var blockOfRow = new int[rows.Count];
+        for (int i = 0; i < rows.Count;)
+        {
+            if (kinds[i] == ParsedRowKind.Random)
+            {
+                int j = i;
+                while (j + 1 < rows.Count && kinds[j + 1] == ParsedRowKind.Random)
+                {
+                    j++;
+                }
+
+                int[] members = new int[j - i + 1];
+                for (int k = 0; k < members.Length; k++)
+                {
+                    members[k] = i + k;
+                    blockOfRow[i + k] = blocks.Count;
+                }
+
+                blocks.Add(new Block(IsRandom: true, RowIndexes: members));
+                i = j + 1;
+            }
+            else
+            {
+                blockOfRow[i] = blocks.Count;
+                blocks.Add(new Block(IsRandom: false, RowIndexes: new[] { i }));
+                i++;
+            }
+        }
+
+        int loopStartBlock = hasLoop ? blockOfRow[loopStartRowIndex] : -1;
+        int loopEndBlock = hasLoop ? blockOfRow[loopEndRowIndex] : -1;
+
+        // 非循环：每个块顺序进入下一个块；循环：GOTO_LOOP 所在块执行完后跳回 _LOOP 所在块，
+        // GOTO_LOOP 之后的块从此不可达。
+        int[] successors = new int[blocks.Count];
+        for (int b = 0; b < blocks.Count; b++)
+        {
+            if (hasLoop && b == loopEndBlock)
+            {
+                successors[b] = loopStartBlock;
+            }
+            else
+            {
+                successors[b] = b + 1 < blocks.Count ? b + 1 : -1;
+            }
+        }
+
+        // ---------- 第四遍：从第 1 行所在的块开始沿唯一的后继前进，得到可达路径并检测循环 ----------
+        var visitedAt = new int[blocks.Count];
+        Array.Fill(visitedAt, -1);
+        var path = new List<int>();
+        bool isLooping = false;
+        int loopEntryPos = -1;
+        int current = 0;
+        while (current != -1)
+        {
+            if (visitedAt[current] != -1)
+            {
+                isLooping = true;
+                loopEntryPos = visitedAt[current];
+                break;
+            }
+
+            visitedAt[current] = path.Count;
+            path.Add(current);
+            current = successors[current];
+        }
+
+        // ---------- 第五遍：校验可达可执行步骤的等待时间 ----------
+        var minByRow = new int?[rows.Count];
+        var maxByRow = new int?[rows.Count];
+        foreach (int blockIndex in path)
+        {
+            foreach (int rowIndex in blocks[blockIndex].RowIndexes)
+            {
+                if (!IsExecutable(kinds[rowIndex]))
+                {
+                    continue;
+                }
+
+                ParsedRow row = parsed[rowIndex];
+                int? min = ParseWait(row.Min, row.RowNumber, MacroField.Min, T("最小等待时间", "Min wait"), errors);
+                int? max = ParseWait(row.Max, row.RowNumber, MacroField.Max, T("最大等待时间", "Max wait"), errors);
+
+                if (min.HasValue && max.HasValue && max.Value < min.Value)
+                {
+                    errors.Add(new ValidationIssue(
+                        row.RowNumber,
+                        MacroField.Max,
+                        T(
+                            $"最大等待（{max.Value}）不能小于最小等待（{min.Value}）",
+                            $"Max wait ({max.Value}) cannot be less than min wait ({min.Value})")));
+                }
+
+                minByRow[rowIndex] = min;
+                maxByRow[rowIndex] = max;
+            }
+        }
+
+        if (errors.Count > 0)
+        {
+            return PlanResult.Fail(SortByRow(errors));
+        }
+
+        // ---------- 第六遍：循环体内必须至少有一条可执行命令 ----------
+        if (hasLoop)
+        {
+            bool loopHasStep = false;
+            for (int i = loopStartRowIndex; i <= loopEndRowIndex && !loopHasStep; i++)
+            {
+                if (IsExecutable(kinds[i]))
+                {
+                    loopHasStep = true;
+                }
+            }
+
+            if (!loopHasStep)
+            {
+                int startRow = parsed[loopStartRowIndex].RowNumber;
+                int endRow = parsed[loopEndRowIndex].RowNumber;
+                return PlanResult.Fail(new[]
+                {
+                    new ValidationIssue(
+                        null,
+                        MacroField.Keyword,
+                        T(
+                            $"循环（第 {startRow} 行 _LOOP 至第 {endRow} 行 GOTO_LOOP）内没有任何可执行命令",
+                            $"The loop (row {startRow} _LOOP to row {endRow} GOTO_LOOP) has no executable command")),
+                });
+            }
+        }
+
+        // ---------- 第七遍：按路径展开为可执行步骤 ----------
+        var steps = new List<MacroStep>();
+        var firstStepOfBlock = new int[blocks.Count];
+        Array.Fill(firstStepOfBlock, -1);
+        var stepBlockIndexes = new List<int>();
+        int nextGroupId = 0;
+
+        foreach (int blockIndex in path)
+        {
+            Block block = blocks[blockIndex];
+            int groupId = block.IsRandom ? ++nextGroupId : 0;
+            foreach (int rowIndex in block.RowIndexes)
+            {
+                if (!IsExecutable(kinds[rowIndex]))
+                {
+                    continue;
+                }
+
+                if (firstStepOfBlock[blockIndex] == -1)
+                {
+                    firstStepOfBlock[blockIndex] = steps.Count;
+                }
+
+                ParsedRow row = parsed[rowIndex];
+                steps.Add(new MacroStep(
+                    row.RowNumber,
+                    row.Command,
+                    minByRow[rowIndex]!.Value,
+                    maxByRow[rowIndex]!.Value,
+                    IsLast: false,
+                    NextStepIndex: 0,
+                    RandomGroupId: groupId));
+                stepBlockIndexes.Add(blockIndex);
+            }
+        }
+
+        if (steps.Count == 0)
+        {
+            return PlanResult.Fail(new[]
+            {
+                new ValidationIssue(
+                    null,
+                    MacroField.MacroSteps,
+                    T("没有可执行的步骤：请至少填写一条非空命令", "No executable steps: enter at least one non-blank command")),
+            });
+        }
+
+        // 每个块离开后要进入的步骤下标：沿后继跳过不产生步骤的块（空白占位、_LOOP / GOTO_LOOP 纯标记行），
+        // 找到第一个有可执行步骤的块；走到末尾则为 -1（结束）。
+        int ResolveExitStep(int successorBlock)
+        {
+            int b = successorBlock;
+            int guard = 0;
+            while (b != -1)
+            {
+                if (firstStepOfBlock[b] != -1)
+                {
+                    return firstStepOfBlock[b];
+                }
+
+                b = successors[b];
+                guard++;
+                if (guard > blocks.Count + 1)
+                {
+                    // 循环体内已保证至少有一条可执行命令，正常不会走到这里；防御性返回结束。
+                    return -1;
+                }
+            }
+
+            return -1;
+        }
+
+        var exitOfBlock = new int[blocks.Count];
+        Array.Fill(exitOfBlock, -1);
+        foreach (int blockIndex in path)
+        {
+            exitOfBlock[blockIndex] = ResolveExitStep(successors[blockIndex]);
+        }
+
+        for (int i = 0; i < steps.Count; i++)
+        {
+            int exit = exitOfBlock[stepBlockIndexes[i]];
+            steps[i] = steps[i] with { NextStepIndex = exit, IsLast = exit == -1 };
+        }
+
+        var executedRows = new HashSet<int>(steps.Select(s => s.RowNumber));
+        List<int> unexecutedRows = parsed
             .Where(p => !executedRows.Contains(p.RowNumber))
             .Select(p => p.RowNumber)
             .OrderBy(n => n)
             .ToList();
 
-        if (errors.Count > 0)
-        {
-            return PlanResult.Fail(errors);
-        }
-
-        if (pendingSteps.Count == 0)
-        {
-            return PlanResult.Fail(new[]
-            {
-                new ValidationIssue(null, T("宏步骤", "Macro Steps"), T("执行计划为空", "Execution plan is empty")),
-            });
-        }
-
-        var stepIndexByNode = new Dictionary<PlanNode, int>(pendingSteps.Count);
-        for (int i = 0; i < pendingSteps.Count; i++)
-        {
-            stepIndexByNode[pendingSteps[i].Node] = i;
-        }
-
-        var steps = new List<MacroStep>(pendingSteps.Count);
-        foreach (PendingStep pending in pendingSteps)
-        {
-            int nextStepIndex = -1;
-            if (!pending.IsLast
-                && pending.NextNode is PlanNode nextNode
-                && stepIndexByNode.TryGetValue(nextNode, out int index))
-            {
-                nextStepIndex = index;
-            }
-
-            steps.Add(new MacroStep(
-                pending.RowNumber,
-                pending.Id,
-                pending.Command,
-                pending.MinMs,
-                pending.MaxMs,
-                pending.NextId,
-                pending.ResolvedNextId,
-                pending.IsLast,
-                nextStepIndex));
-        }
-
-        return PlanResult.Ok(new ExecutionPlan(steps, unreferencedRows, isLooping));
+        return PlanResult.Ok(new ExecutionPlan(steps, unexecutedRows, isLooping));
     }
 
-    /// <summary>
-    /// 正编号步骤的“下一个编号”解析：目标正编号存在则直接跳转；不存在则取“大于当前编号的最小可用正编号”。
-    /// map 仅包含 >= 1 的正编号；编号 0 的处理（跳回编号 0 步骤或按缺失编号回落）由调用方负责。
-    /// </summary>
-    private static bool TryResolvePositiveNext(int currentId, int nextId, IReadOnlyDictionary<int, ParsedRow> map, out int targetId)
-    {
-        if (map.ContainsKey(nextId))
-        {
-            targetId = nextId;
-            return true;
-        }
+    private static bool IsExecutable(ParsedRowKind kind) =>
+        kind is ParsedRowKind.Command or ParsedRowKind.Random;
 
-        int? candidate = null;
-        foreach (int id in map.Keys)
-        {
-            if (id > currentId && (candidate is null || id < candidate.Value))
-            {
-                candidate = id;
-            }
-        }
-
-        if (candidate.HasValue)
-        {
-            targetId = candidate.Value;
-            return true;
-        }
-
-        targetId = 0;
-        return false;
-    }
+    private static IReadOnlyList<ValidationIssue> SortByRow(List<ValidationIssue> errors) =>
+        errors.OrderBy(e => e.RowNumber ?? int.MaxValue).ToList();
 
     private static int? ParseWait(string raw, int rowNumber, string field, string label, List<ValidationIssue> errors)
     {
@@ -449,62 +465,30 @@ public static class MacroPlanner
         return value;
     }
 
-    private static int? ParseNext(string raw, int rowNumber, List<ValidationIssue> errors)
+    private static string Shorten(string text) => text.Length <= 20 ? text : text[..20] + "…";
+
+    private enum KeywordKind
     {
-        string text = raw.Trim();
-        if (text.Length == 0)
-        {
-            errors.Add(new ValidationIssue(rowNumber, MacroField.Next, T("不能为空（-1 表示结束）", "Cannot be blank (-1 ends the macro)")));
-            return null;
-        }
-
-        if (!int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int value))
-        {
-            errors.Add(new ValidationIssue(
-                rowNumber,
-                MacroField.Next,
-                T(
-                    $"必须是整数（-1 表示结束，当前为“{Shorten(text)}”）",
-                    $"Must be an integer (-1 ends the macro; currently \"{Shorten(text)}\")")));
-            return null;
-        }
-
-        if (value < -1)
-        {
-            errors.Add(new ValidationIssue(
-                rowNumber,
-                MacroField.Next,
-                T(
-                    $"只能为 -1（结束）或不小于 0 的编号（当前为 {value}）",
-                    $"Must be -1 (end) or an ID of at least 0 (currently {value})")));
-            return null;
-        }
-
-        return value;
+        Normal,
+        Random,
+        LoopStart,
+        LoopEnd,
     }
 
-    private static string Shorten(string text) => text.Length <= 20 ? text : text[..20] + "…";
+    private enum ParsedRowKind
+    {
+        Marker,
+        Command,
+        Random,
+    }
 
     private sealed record ParsedRow(
         int RowNumber,
-        int Id,
         string Command,
         string Min,
         string Max,
-        string Next);
+        string Keyword,
+        KeywordKind KeywordKind);
 
-    /// <summary>遍历中的节点：编号 0 步骤以表格顺序下标 Value 区分；正编号步骤以编号 Value 区分。</summary>
-    private readonly record struct PlanNode(bool IsZeroStep, int Value);
-
-    private sealed record PendingStep(
-        PlanNode Node,
-        int RowNumber,
-        int Id,
-        string Command,
-        int MinMs,
-        int MaxMs,
-        int NextId,
-        int ResolvedNextId,
-        bool IsLast,
-        PlanNode? NextNode);
+    private sealed record Block(bool IsRandom, int[] RowIndexes);
 }

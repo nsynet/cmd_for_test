@@ -7,12 +7,11 @@ namespace CmdForTest;
 
 public sealed class MainForm : Form
 {
-    private const int ColId = 0;
-    private const int ColCommand = 1;
-    private const int ColMin = 2;
-    private const int ColMax = 3;
-    private const int ColNext = 4;
-    private const int ColActualDelay = 5;
+    private const int ColCommand = 0;
+    private const int ColMin = 1;
+    private const int ColMax = 2;
+    private const int ColActualDelay = 3;
+    private const int ColKeyword = 4;
 
     private const string DocumentationUrl = "https://gitee.com/nsynet/cmd_for_test";
 
@@ -67,6 +66,7 @@ public sealed class MainForm : Form
     private bool _runningMacro;
     private bool _pausedMacro;
     private int _highlightedRowIndex = -1;
+    private readonly List<int> _executedRowNumbers = new();
     private bool _closing;
     private StatusNotice _statusNotice = StatusNotice.None;
 
@@ -83,7 +83,7 @@ public sealed class MainForm : Form
         string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         _startDirectory = Directory.Exists(profile) ? profile : Environment.CurrentDirectory;
 
-        Text = T("CMD 宏终端", "CMD Macro Terminal");
+        Text = T("CMD 宏终端 by Deepseek", "CMD Macro Terminal by Deepseek");
         StartPosition = FormStartPosition.CenterScreen;
         ClientSize = new Size(1400, 820);
         MinimumSize = new Size(1240, 700);
@@ -139,8 +139,8 @@ public sealed class MainForm : Form
         KeyDown += MainForm_KeyDown;
         Shown += MainForm_Shown;
 
-        // 初始默认行：编号 0、命令/等待/下一个编号空白（命令空白的编号 0 行视为占位行，Run 时跳过；
-        // 填入命令后即作为编号 0 步骤按表格顺序执行，等待空白按 1000 ms，编号 0 步骤不按“下一个编号”跳转）
+        // 初始默认行：命令/最小等待/最大等待/跳转关键字均空白（空白占位行，Run 时跳过；
+        // 填入命令后即按表格顺序执行，等待空白按 1000 ms；跳转关键字只可填 RANDOM、_LOOP 或 GOTO_LOOP）
         AddMacroRow(focusCommandCell: false);
         SetRunningState(false);
         ApplyLanguage();
@@ -386,7 +386,7 @@ public sealed class MainForm : Form
             Margin = new Padding(0),
             Padding = new Padding(0),
         };
-        ConfigureSmallButton(_addRowButton, T("＋ 添加步骤", "＋ Add Step"), 112);
+        ConfigureSmallButton(_addRowButton, T("＋ 添加命令行", "＋ Add Step"), 112);
         ConfigureSmallButton(_removeRowButton, T("－ 删除选中行", "－ Delete Row"), 124);
         ConfigureSmallButton(_moveUpButton, T("上移", "Move Up"), 84);
         ConfigureSmallButton(_moveDownButton, T("下移", "Move Down"), 84);
@@ -472,32 +472,29 @@ public sealed class MainForm : Form
         };
         _grid.AlternatingRowsDefaultCellStyle.BackColor = Color.FromArgb(248, 250, 252);
 
-        DataGridViewTextBoxColumn idColumn = TextColumn("colId", T("命令编号\n(空白=0,\n-1即跳过)", "Command ID\n(blank = 0,\n-1 skips)"), 100);
-        idColumn.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
-
         DataGridViewTextBoxColumn commandColumn = TextColumn("colCommand", T("命令字符串", "Command String"), 200);
         commandColumn.AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
-        commandColumn.MinimumWidth = 140;
+        commandColumn.MinimumWidth = 160;
         commandColumn.DefaultCellStyle.Font = new Font("Consolas", 10F);
         commandColumn.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
 
-        // 表头分行完整显示列名：中文两行/英文三行，保证“空白即默认 1000ms / 空白即当前命令+1”等说明不被裁切。
-        DataGridViewTextBoxColumn minColumn = TextColumn("colMin", T("最小等待(ms,\n空白即默认1000ms)", "Min Wait (ms,\nblank = default\n1000 ms)"), 136);
+        // 表头分行完整显示列名：中文两行/英文三行，保证“空白即默认 1000ms”等说明不被裁切。
+        DataGridViewTextBoxColumn minColumn = TextColumn("colMin", T("命令执行后的最小等待(ms,\n空白即默认1000ms)", "Min Wait (ms,\nblank = default\n1000 ms)"), 136);
         minColumn.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
 
-        DataGridViewTextBoxColumn maxColumn = TextColumn("colMax", T("最大等待(ms,\n空白即默认1000ms)", "Max Wait (ms,\nblank = default\n1000 ms)"), 136);
+        DataGridViewTextBoxColumn maxColumn = TextColumn("colMax", T("命令执行后的最大等待(ms,\n空白即默认1000ms)", "Max Wait (ms,\nblank = default\n1000 ms)"), 136);
         maxColumn.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
 
-        DataGridViewTextBoxColumn nextColumn = TextColumn("colNext", T("下一个编号(-1结束,\n空白即当前命令+1)", "Next ID (-1 = end,\nblank = current\nID + 1)"), 136);
-        nextColumn.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
-
-        DataGridViewTextBoxColumn actualDelayColumn = TextColumn("colActualDelay", T("实际延时值\n(ms)", "Actual Delay\n(ms)"), 104);
+        DataGridViewTextBoxColumn actualDelayColumn = TextColumn("colActualDelay", T("命令执行的实际延时值\n(ms)", "Actual Delay\n(ms)"), 104);
         actualDelayColumn.ReadOnly = true;
         actualDelayColumn.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
         actualDelayColumn.DefaultCellStyle.Font = new Font("Consolas", 10F);
         actualDelayColumn.DefaultCellStyle.ForeColor = Color.FromArgb(30, 64, 175);
 
-        _grid.Columns.AddRange(idColumn, commandColumn, minColumn, maxColumn, nextColumn, actualDelayColumn);
+        DataGridViewTextBoxColumn keywordColumn = TextColumn("colKeyword", T("跳转关键字\n(RANDOM / _LOOP /\nGOTO_LOOP)", "Jump Keyword\n(RANDOM / _LOOP /\nGOTO_LOOP)"), 150);
+        keywordColumn.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
+
+        _grid.Columns.AddRange(commandColumn, minColumn, maxColumn, actualDelayColumn, keywordColumn);
     }
 
     private static DataGridViewTextBoxColumn TextColumn(string name, string header, int width) => new()
@@ -582,15 +579,14 @@ public sealed class MainForm : Form
             row.Height = rowHeight;
         }
 
-        SetColumnWidth("colId", LogicalToDeviceUnits(100));
         SetColumnWidth("colMin", LogicalToDeviceUnits(136));
         SetColumnWidth("colMax", LogicalToDeviceUnits(136));
-        SetColumnWidth("colNext", LogicalToDeviceUnits(136));
+        SetColumnWidth("colKeyword", LogicalToDeviceUnits(150));
         SetColumnWidth("colActualDelay", LogicalToDeviceUnits(104));
 
         if (_grid.Columns["colCommand"] is DataGridViewColumn commandColumn)
         {
-            commandColumn.MinimumWidth = LogicalToDeviceUnits(140);
+            commandColumn.MinimumWidth = LogicalToDeviceUnits(160);
         }
     }
 
@@ -615,7 +611,7 @@ public sealed class MainForm : Form
     /// <summary>把当前语言应用到全部界面文字、表头、工具提示与状态栏（运行中也可即时切换）。</summary>
     private void ApplyLanguage()
     {
-        Text = T("CMD 宏终端", "CMD Macro Terminal");
+        Text = T("CMD 宏终端 by Deepseek", "CMD Macro Terminal by Deepseek");
 
         _runButton.Text = T("▶  Run", "▶  Run");
         _stopButton.Text = T("■  停止", "■  Stop");
@@ -640,7 +636,7 @@ public sealed class MainForm : Form
             "输入命令，按 Enter 发送给 cmd（宏运行时暂停输入；↑↓ 查看历史）",
             "Type a command and press Enter to send it to cmd (input is disabled while a macro runs; ↑↓ browse history)");
 
-        _addRowButton.Text = T("＋ 添加步骤", "＋ Add Step");
+        _addRowButton.Text = T("＋ 添加命令行", "＋ Add Step");
         _removeRowButton.Text = T("－ 删除选中行", "－ Delete Row");
         _moveUpButton.Text = T("上移", "Move Up");
         _moveDownButton.Text = T("下移", "Move Down");
@@ -648,41 +644,35 @@ public sealed class MainForm : Form
         _importScriptButton.Text = T("导入宏脚本", "Import Script");
 
         SetColumnHeader(
-            "colId",
-            T("命令编号\n(空白=0,\n-1即跳过)", "Command ID\n(blank = 0,\n-1 skips)"),
-            T(
-                "命令编号：留空按编号 0 处理；-1 表示跳过该行（不执行、不校验命令/等待/下一个编号，也不作为起点或跳转目标，完成提示中计入未引用行）；编号 0 且命令非空的步骤按表格顺序依次执行（命令空白视为占位行跳过）；编号 1 及以上按“下一个编号”执行，相同正编号只执行最上面一行，其余同编号行跳过；小于 -1 的编号会校验报错",
-                "Command ID: blank is treated as ID 0; -1 skips the row (not executed, not validated for command/waits/Next ID, and not a start or jump target; listed as unreferenced in the completion notice); ID 0 steps with a non-blank command run in table order (blank-command ID 0 rows are placeholders and are skipped); IDs 1 and higher follow Next ID, and for duplicate positive IDs only the topmost row runs and the other duplicate rows are skipped; IDs below -1 fail validation"));
-        SetColumnHeader(
             "colCommand",
             T("命令字符串", "Command String"),
             T(
-                "要发送给 cmd 的命令；以 SERIAL_HEX_ 开头则改为向串口发送十六进制数据（每两个十六进制字符一个字节），以 SERIAL_ASCII_ 开头则向串口发送 ASCII 字符串",
-                "Command to send to cmd; starting with SERIAL_HEX_ sends hex bytes to the serial port (two hex digits per byte), and starting with SERIAL_ASCII_ sends an ASCII string to the serial port"));
+                "要发送给 cmd 的命令；以 SERIAL_HEX_ 开头则改为向串口发送十六进制数据（每两个十六进制字符一个字节），以 SERIAL_ASCII_ 开头则向串口发送 ASCII 字符串（字符串含空格时必须用双引号包裹，如 SERIAL_ASCII_\"analogRead A1\"，外层双引号不会发送）。循环起始行（_LOOP）与回跳行（GOTO_LOOP）的命令也照常执行；命令留空且跳转关键字留空的行是空白占位行，直接跳过",
+                "Command to send to cmd; starting with SERIAL_HEX_ sends hex bytes to the serial port (two hex digits per byte), and starting with SERIAL_ASCII_ sends an ASCII string to the serial port (wrap strings containing spaces in double quotes, e.g. SERIAL_ASCII_\"analogRead A1\"; the outer quotes are not sent). Commands on _LOOP and GOTO_LOOP rows run normally too; a row with both a blank command and a blank jump keyword is a blank placeholder and is skipped"));
         SetColumnHeader(
             "colMin",
-            T("最小等待(ms,\n空白即默认1000ms)", "Min Wait (ms,\nblank = default\n1000 ms)"),
+            T("命令执行后的最小等待(ms,\n空白即默认1000ms)", "Min Wait (ms,\nblank = default\n1000 ms)"),
             T(
-                "最小等待（ms）：留空时按默认 1000 ms 参与计算",
-                "Min wait (ms): blank uses the default 1000 ms"));
+                "最小等待（ms）：留空时按默认 1000 ms 参与计算；空白占位行、命令留空的 _LOOP / GOTO_LOOP 纯标记行以及 GOTO_LOOP 之后不可达的行不需要等待，不校验本列",
+                "Min wait (ms): blank uses the default 1000 ms; blank placeholder rows, command-less _LOOP / GOTO_LOOP marker rows, and rows after GOTO_LOOP that are never reached do not wait and this column is not validated for them"));
         SetColumnHeader(
             "colMax",
-            T("最大等待(ms,\n空白即默认1000ms)", "Max Wait (ms,\nblank = default\n1000 ms)"),
+            T("命令执行后的最大等待(ms,\n空白即默认1000ms)", "Max Wait (ms,\nblank = default\n1000 ms)"),
             T(
-                "最大等待（ms）：留空时按默认 1000 ms 参与计算",
-                "Max wait (ms): blank uses the default 1000 ms"));
-        SetColumnHeader(
-            "colNext",
-            T("下一个编号(-1结束,\n空白即当前命令+1)", "Next ID (-1 = end,\nblank = current\nID + 1)"),
-            T(
-                "下一个编号：-1 表示结束；留空时按当前命令编号 + 1 继续；编号 0 的步骤按表格顺序执行，不使用本列；正编号步骤填 0 会回到第一条可执行的编号 0 步骤",
-                "Next ID: -1 ends the macro; blank continues with current ID + 1; ID 0 steps run in table order and ignore this column; for positive-ID steps, 0 jumps back to the first executable ID 0 step"));
+                "最大等待（ms）：留空时按默认 1000 ms 参与计算；空白占位行、命令留空的 _LOOP / GOTO_LOOP 纯标记行以及 GOTO_LOOP 之后不可达的行不需要等待，不校验本列",
+                "Max wait (ms): blank uses the default 1000 ms; blank placeholder rows, command-less _LOOP / GOTO_LOOP marker rows, and rows after GOTO_LOOP that are never reached do not wait and this column is not validated for them"));
         SetColumnHeader(
             "colActualDelay",
-            T("实际延时值\n(ms)", "Actual Delay\n(ms)"),
+            T("命令执行的实际延时值\n(ms)", "Actual Delay\n(ms)"),
             T(
                 "只读：命令开始执行时即显示该步骤本次实际计算出的随机等待毫秒数（最小/最大等待留空时按 1000 ms 参与计算）",
                 "Read-only: shows this step's actual random wait in milliseconds as soon as the command starts executing (blank min/max waits use 1000 ms)"));
+        SetColumnHeader(
+            "colKeyword",
+            T("跳转关键字\n(RANDOM / _LOOP /\nGOTO_LOOP)", "Jump Keyword\n(RANDOM / _LOOP /\nGOTO_LOOP)"),
+            T(
+                "跳转关键字只允许填 RANDOM、_LOOP、GOTO_LOOP（不区分大小写，留空为普通行；其他字符串会报错）。_LOOP 标记循环起始行，GOTO_LOOP 标记循环回跳行：两者必须成对出现且各只能出现一次，_LOOP 必须位于 GOTO_LOOP 之前；GOTO_LOOP 行的命令（如有）执行并等待后，下一次回到 _LOOP 行继续循环，直到点击停止或按 Esc；命令留空的 _LOOP / GOTO_LOOP 行只作为控制标记、不执行命令。RANDOM 表示随机组：连续若干行都填 RANDOM 时组成一个随机组，运行时每次到达该组，组内各命令按随机顺序各执行一次，然后继续执行组后面的行（RANDOM 行的命令不能为空）",
+                "Only RANDOM, _LOOP, and GOTO_LOOP are allowed as jump keywords (case-insensitive; blank for a normal row; any other text is an error). _LOOP marks the loop start row and GOTO_LOOP marks the loop-back row: both must appear as a pair, each only once, with _LOOP before GOTO_LOOP; after the GOTO_LOOP row's command (if any) runs and waits, execution returns to the _LOOP row and loops until Stop or Esc; a command-less _LOOP / GOTO_LOOP row is only a control marker and runs no command. RANDOM marks a random-group member: consecutive RANDOM rows form one group; each time the group is reached, its commands run once each in random order, then execution continues after the group (a RANDOM row must have a non-blank command)"));
 
         string serialPortTooltip = T(
             "串口号（如 COM3 或 3）：步骤中使用 SERIAL_HEX_ 或 SERIAL_ASCII_ 时，Run 会先校验串口命令与串口号，并以 115200 波特率（8N1）打开该串口发送；未使用串口命令时不检查、不打开串口",
@@ -697,8 +687,8 @@ public sealed class MainForm : Form
         _toolTip.SetToolTip(
             _runButton,
             T(
-                "校验右侧步骤并从编号 0 开始执行（编号 0 的非空命令步骤按表格顺序依次执行，再接正编号步骤；相同正编号只执行最上面一行；编号 -1 的行跳过不执行不校验；含 SERIAL_HEX_ / SERIAL_ASCII_ 时先校验串口命令与串口号并检查串口能否打开；循环步骤会持续执行直到停止，F5）",
-                "Validate steps on the right and execute starting from ID 0 (non-blank ID 0 steps run in table order, then positive-ID steps; duplicate positive IDs run only the topmost row; rows with ID -1 are skipped without execution or validation; when SERIAL_HEX_ / SERIAL_ASCII_ is used, serial commands and the port number are validated and the port is checked before running; looping steps run until stopped; F5)"));
+                "校验右侧步骤并从表格第 1 行起按顺序执行（第 1 行到 _LOOP 之前的行只执行一次；_LOOP 行标记循环起始，GOTO_LOOP 行的命令执行并等待后跳回 _LOOP 行循环执行，直到点击停止或按 Esc；连续 RANDOM 行组成随机组，组内按随机顺序各执行一次后继续；空白占位行与命令留空的 _LOOP / GOTO_LOOP 标记行自动跳过，GOTO_LOOP 之后的行不会执行；含 SERIAL_HEX_ / SERIAL_ASCII_ 时先校验串口命令与串口号并检查串口能否打开；F5）",
+                "Validate steps on the right and run them in table order from row 1 (rows before _LOOP run only once; _LOOP marks the loop start, and after the GOTO_LOOP row's command runs and waits, execution returns to the _LOOP row and loops until Stop or Esc; consecutive RANDOM rows run once each in random order, then execution continues; blank placeholder rows and command-less _LOOP / GOTO_LOOP marker rows are skipped, and rows after GOTO_LOOP never run; when SERIAL_HEX_ / SERIAL_ASCII_ is used, serial commands and the port number are validated and the port is checked before running; F5)"));
         _toolTip.SetToolTip(
             _pauseButton,
             T(
@@ -742,8 +732,8 @@ public sealed class MainForm : Form
         _toolTip.SetToolTip(
             _addRowButton,
             T(
-                "在当前选中行下方插入空白步骤（未选中行则追加到末尾）：编号默认 0（编号 0 可执行，命令非空的编号 0 步骤按表格顺序依次执行；也可改为 1 及以上），命令/最小等待/最大等待/下一个编号留空（等待空白按 1000 ms，下一个编号空白按当前编号 + 1）",
-                "Insert a blank step below the selected row (or append at the end if no row is selected): ID defaults to 0 (ID 0 can run; non-blank ID 0 steps run in table order; you can also change it to 1 or higher), with command/min wait/max wait/next ID blank (blank wait uses 1000 ms; blank Next ID uses current ID + 1)"));
+                "在当前选中行下方插入空白步骤（未选中行则追加到末尾）：命令/最小等待/最大等待/跳转关键字均留空（空白占位行不执行；等待空白按 1000 ms；跳转关键字可填 RANDOM、_LOOP 或 GOTO_LOOP）",
+                "Insert a blank step below the selected row (or append at the end if no row is selected): command/min wait/max wait/jump keyword are all blank (blank placeholder rows are skipped; blank waits use 1000 ms; the jump keyword can be RANDOM, _LOOP, or GOTO_LOOP)"));
         _toolTip.SetToolTip(
             _removeRowButton,
             T("删除当前选中的步骤行", "Delete the currently selected step row"));
@@ -802,9 +792,9 @@ public sealed class MainForm : Form
         }
 
         // 运行期设置的像素值不会再被 WinForms 自动缩放，这里手动按当前 DPI 换算逻辑像素。
-        // 右侧最小 840 逻辑像素（扣除面板左右 24 边距后 816）：英文三行表头 + 六列（含“Actual Delay”）在最小窗口下也不需要横向滚动。
+        // 右侧最小 760 逻辑像素（扣除面板左右 24 边距后 736）：英文三行表头 + 五列（含“Actual Delay”）在最小窗口下也不需要横向滚动。
         _split.Panel1MinSize = LogicalToDeviceUnits(340);
-        _split.Panel2MinSize = LogicalToDeviceUnits(840);
+        _split.Panel2MinSize = LogicalToDeviceUnits(760);
 
         int min = _split.Panel1MinSize;
         int max = width - _split.Panel2MinSize - _split.SplitterWidth;
@@ -814,7 +804,7 @@ public sealed class MainForm : Form
             max = width - _split.Panel2MinSize - _split.SplitterWidth;
         }
 
-        // 右侧默认更宽一些，保证 6 列（含中英文表头说明）完整显示且“命令字符串”有足够编辑空间。
+        // 右侧默认更宽一些，保证 5 列（含中英文表头说明）完整显示且“命令字符串”有足够编辑空间。
         int wanted = (int)(width * 0.40);
         _split.SplitterDistance = Math.Clamp(wanted, min, Math.Max(min, max));
     }
@@ -1286,7 +1276,7 @@ public sealed class MainForm : Form
             return;
         }
 
-        // 点击“添加步骤”时，在当前选中行下方插入；没有选中行则追加到末尾。初始默认行直接追加。
+        // 点击“添加命令行”时，在当前选中行下方插入；没有选中行则追加到末尾。初始默认行直接追加。
         _grid.EndEdit();
         int insertIndex = _grid.Rows.Count;
         if (focusCommandCell
@@ -1296,10 +1286,9 @@ public sealed class MainForm : Form
             insertIndex = current.Index + 1;
         }
 
-        // 默认值：编号 0（命令空白时为占位行，填入命令后作为编号 0 步骤按表格顺序执行），
-        // 命令/等待/下一个编号空白（第 6 列“实际延时值”只读且运行时才显示）；
-        // 空白等待执行时按 1000 ms，空白“下一个编号”按当前编号 + 1。
-        _grid.Rows.Insert(insertIndex, "0", string.Empty, string.Empty, string.Empty, string.Empty, string.Empty);
+        // 默认值：命令/最小等待/最大等待/跳转关键字全部空白（第 4 列“实际延时值”只读且运行时才显示）；
+        // 命令与跳转关键字都空白时为占位行，Run 时跳过；空白等待执行时按 1000 ms。
+        _grid.Rows.Insert(insertIndex, string.Empty, string.Empty, string.Empty, string.Empty, string.Empty);
         _grid.Rows[insertIndex].Height = LogicalToDeviceUnits(34);
 
         if (focusCommandCell && _grid.IsHandleCreated)
@@ -1525,14 +1514,14 @@ public sealed class MainForm : Form
         _grid.Rows.Clear();
         foreach (MacroRowData row in rows)
         {
-            int index = _grid.Rows.Add(row.Id, row.Command, row.Min, row.Max, row.Next, string.Empty);
+            int index = _grid.Rows.Add(row.Command, row.Min, row.Max, string.Empty, row.Keyword);
             _grid.Rows[index].Height = LogicalToDeviceUnits(34);
         }
 
         if (_grid.Rows.Count > 0)
         {
             _grid.ClearSelection();
-            _grid.CurrentCell = _grid.Rows[0].Cells[ColId];
+            _grid.CurrentCell = _grid.Rows[0].Cells[ColCommand];
         }
 
         _grid.Focus();
@@ -1573,11 +1562,10 @@ public sealed class MainForm : Form
             rows.Add(new MacroRowData
             {
                 RowNumber = i + 1,
-                Id = CellText(cells[ColId]),
                 Command = CellText(cells[ColCommand]),
                 Min = CellText(cells[ColMin]),
                 Max = CellText(cells[ColMax]),
-                Next = CellText(cells[ColNext]),
+                Keyword = CellText(cells[ColKeyword]),
             });
         }
 
@@ -1898,6 +1886,12 @@ public sealed class MainForm : Form
             return;
         }
 
+        if (progress.Phase == MacroPhase.Executing)
+        {
+            // 记录本次运行的实际命令执行顺序（行号）：RANDOM 随机组按随机顺序执行，完成提示按实际顺序显示。
+            _executedRowNumbers.Add(progress.Step.RowNumber);
+        }
+
         int rowIndex = progress.Step.RowNumber - 1;
         string actualDelay = progress.DelayMs.ToString(CultureInfo.InvariantCulture);
 
@@ -1910,6 +1904,7 @@ public sealed class MainForm : Form
     private void PrepareGridForRun()
     {
         ClearCurrentRowHighlight();
+        _executedRowNumbers.Clear();
         foreach (DataGridViewRow row in _grid.Rows)
         {
             row.Cells[ColActualDelay].Value = string.Empty;
@@ -2032,32 +2027,38 @@ public sealed class MainForm : Form
 
     private static int ColumnIndexForField(string field) => field switch
     {
-        var f when f == MacroField.Id => ColId,
         var f when f == MacroField.Command => ColCommand,
         var f when f == MacroField.Min => ColMin,
         var f when f == MacroField.Max => ColMax,
-        var f when f == MacroField.Next => ColNext,
+        var f when f == MacroField.Keyword => ColKeyword,
         _ => ColCommand,
     };
 
     private void ShowCompletion(ExecutionPlan plan)
     {
-        string order = string.Join(" → ", plan.Steps.Select(s => s.Id));
-        int stepCount = plan.Steps.Count;
+        string order = string.Join(" → ", _executedRowNumbers);
+        int stepCount = _executedRowNumbers.Count;
         var builder = new StringBuilder();
         builder.Append(T("命令执行完毕。", "Execution complete.")).Append(Environment.NewLine).Append(Environment.NewLine);
         builder.Append(T($"共执行 {stepCount} 条命令。", $"Executed {stepCount} command(s).")).Append(Environment.NewLine);
-        builder.Append(T($"执行顺序：{order}", $"Execution order: {order}")).Append(Environment.NewLine);
+        builder.Append(T($"执行顺序（行号）：{order}", $"Execution order (row numbers): {order}")).Append(Environment.NewLine);
+        if (plan.HasRandomGroups)
+        {
+            builder.Append(T(
+                "说明：RANDOM 随机组内的步骤按本次随机顺序执行。",
+                "Note: steps inside each RANDOM group ran in this run's random order.")).Append(Environment.NewLine);
+        }
+
         builder.Append(T(
             "每条命令后的随机等待（含最后一步）均已完成。",
             "The random wait after every command (including the last step) has finished."));
 
-        if (plan.UnreferencedRowNumbers.Count > 0)
+        if (plan.UnexecutedRowNumbers.Count > 0)
         {
             builder.Append(Environment.NewLine).Append(Environment.NewLine);
             builder.Append(T(
-                $"提示：第 {string.Join("、", plan.UnreferencedRowNumbers)} 行未被引用，未执行。",
-                $"Note: row(s) {string.Join(", ", plan.UnreferencedRowNumbers)} were not referenced and were not executed."));
+                $"提示：第 {string.Join("、", plan.UnexecutedRowNumbers)} 行未执行任何命令（空白占位行、命令留空的 _LOOP / GOTO_LOOP 标记行，或位于 GOTO_LOOP 之后未执行的行）。",
+                $"Note: row(s) {string.Join(", ", plan.UnexecutedRowNumbers)} did not run any command (blank placeholder rows, command-less _LOOP / GOTO_LOOP marker rows, or rows after GOTO_LOOP that were not reached)."));
         }
 
         MessageBox.Show(

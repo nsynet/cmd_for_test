@@ -20,8 +20,9 @@ public sealed record MacroScriptParseResult(
 /// 宏脚本 txt 文件的读写。
 ///
 /// 文本格式（UTF-8，每行一条记录，行尾使用 CRLF）：
-///   首行固定为表头：编号,命令字符串,最小等待(ms),最大等待(ms),下一个编号
-///   之后每行是一条宏步骤，共 5 列，与界面表格的列顺序一致。
+///   首行固定为表头：命令字符串,最小等待(ms),最大等待(ms),跳转关键字
+///   之后每行是一条宏步骤，共 4 列，依次对应界面表格的命令字符串、最小等待、最大等待与跳转关键字列
+///   （运行时只读的“实际延时值”不导出）。
 ///   字段中如包含逗号、双引号、首尾空白，按 CSV 规则用双引号包裹，字段内的双引号写成两个双引号。
 ///
 /// 导出保留表格里的原始文本（包括空白或暂未填好的值）；导入只检查文件结构是否合法，
@@ -29,18 +30,19 @@ public sealed record MacroScriptParseResult(
 /// </summary>
 public static class MacroScriptFile
 {
-    public const string ChineseHeader = "编号,命令字符串,最小等待(ms),最大等待(ms),下一个编号";
-    public const string EnglishHeader = "ID,Command String,Min Wait(ms),Max Wait(ms),Next ID";
+    public const string ChineseHeader = "命令字符串,最小等待(ms),最大等待(ms),跳转关键字";
+    public const string EnglishHeader = "Command String,Min Wait(ms),Max Wait(ms),Jump Keyword";
     public const int MaxRows = 5000;
     public const long MaxFileBytes = 2 * 1024 * 1024;
 
-    /// <summary>当前语言下的导出表头（中文 / 英文）；导入时两套表头始终都接受。</summary>
+    /// <summary>当前语言下的导出表头（中文 / 英文）；导入时中英文表头及带“命令执行后的”前缀的旧版 4 列中文表头都接受。</summary>
     public static string Header => UiText.Pick(ChineseHeader, EnglishHeader);
 
     private static readonly string[][] AcceptedHeaders =
     {
-        new[] { "编号", "命令字符串", "最小等待(ms)", "最大等待(ms)", "下一个编号" },
-        new[] { "ID", "Command String", "Min Wait(ms)", "Max Wait(ms)", "Next ID" },
+        new[] { "命令字符串", "最小等待(ms)", "最大等待(ms)", "跳转关键字" },
+        new[] { "命令字符串", "命令执行后的最小等待(ms)", "命令执行后的最大等待(ms)", "跳转关键字" },
+        new[] { "Command String", "Min Wait(ms)", "Max Wait(ms)", "Jump Keyword" },
     };
 
     private static string T(string chinese, string english) => UiText.Pick(chinese, english);
@@ -54,11 +56,10 @@ public static class MacroScriptFile
         foreach (MacroRowData row in rows)
         {
             EnsureNoNewLine(row);
-            builder.Append(EscapeField(row.Id)).Append(',')
-                .Append(EscapeField(row.Command)).Append(',')
+            builder.Append(EscapeField(row.Command)).Append(',')
                 .Append(EscapeField(row.Min)).Append(',')
                 .Append(EscapeField(row.Max)).Append(',')
-                .Append(EscapeField(row.Next)).Append("\r\n");
+                .Append(EscapeField(row.Keyword)).Append("\r\n");
         }
 
         return builder.ToString();
@@ -115,11 +116,11 @@ public static class MacroScriptFile
                 continue;
             }
 
-            if (fields.Count != 5)
+            if (fields.Count != 4)
             {
                 errors.Add(T(
-                    $"第 {lineNumber} 行：列数不正确（应为 5 列，实际为 {fields.Count} 列）",
-                    $"Line {lineNumber}: incorrect column count (expected 5 columns, got {fields.Count})"));
+                    $"第 {lineNumber} 行：列数不正确（应为 4 列，实际为 {fields.Count} 列）",
+                    $"Line {lineNumber}: incorrect column count (expected 4 columns, got {fields.Count})"));
                 continue;
             }
 
@@ -134,11 +135,10 @@ public static class MacroScriptFile
             rows.Add(new MacroRowData
             {
                 RowNumber = rows.Count + 1,
-                Id = fields[0],
-                Command = fields[1],
-                Min = fields[2],
-                Max = fields[3],
-                Next = fields[4],
+                Command = fields[0],
+                Min = fields[1],
+                Max = fields[2],
+                Keyword = fields[3],
             });
         }
 
@@ -399,8 +399,8 @@ public static class MacroScriptFile
 
     private static void EnsureNoNewLine(MacroRowData row)
     {
-        if (ContainsNewLine(row.Id) || ContainsNewLine(row.Command) || ContainsNewLine(row.Min)
-            || ContainsNewLine(row.Max) || ContainsNewLine(row.Next))
+        if (ContainsNewLine(row.Command) || ContainsNewLine(row.Min)
+            || ContainsNewLine(row.Max) || ContainsNewLine(row.Keyword))
         {
             throw new InvalidOperationException(T(
                 "宏步骤的字段中不能包含换行符，无法导出为 txt 宏脚本",

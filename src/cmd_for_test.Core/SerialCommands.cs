@@ -11,14 +11,16 @@ public enum SerialPayloadKind
 }
 
 /// <summary>
-/// 解析后的串口发送命令。Payload 为前缀后的原始文本，Bytes 为实际写入串口的字节。
+/// 解析后的串口发送命令。Payload 为实际发送的内容（ASCII 外层双引号仅作语法包裹，不包含在 Payload 中），
+/// Bytes 为实际写入串口的字节。
 /// </summary>
 public sealed record SerialCommand(SerialPayloadKind Kind, string Payload, byte[] Bytes);
 
 /// <summary>
 /// 串口命令解析与校验：
 ///  - SERIAL_HEX_&lt;十六进制&gt;：非空、仅含 0-9/A-F（不区分大小写）、长度为偶数，每两个字符转换为一个字节；
-///  - SERIAL_ASCII_&lt;文本&gt;：非空、仅含 ASCII 字符，按 ASCII 编码发送。
+///  - SERIAL_ASCII_&lt;文本&gt;：非空、仅含 ASCII 字符，按 ASCII 编码发送；文本含空格时必须用双引号包裹
+///    （例如 SERIAL_ASCII_"analogRead A1"，外层双引号不会发送，字符串内的字面双引号写成两个双引号）。
 /// 前缀不区分大小写；命令不是以这两个前缀开头时原样交给 cmd 执行。
 /// </summary>
 public static class SerialCommandParser
@@ -98,7 +100,66 @@ public static class SerialCommandParser
 
         if (text.StartsWith(AsciiPrefix, StringComparison.OrdinalIgnoreCase))
         {
-            string payload = text[AsciiPrefix.Length..];
+            string raw = text[AsciiPrefix.Length..];
+            string payload;
+            if (raw.Length > 0 && raw[0] == '"')
+            {
+                var builder = new StringBuilder(raw.Length);
+                bool closed = false;
+                int i = 1;
+                while (i < raw.Length)
+                {
+                    char c = raw[i];
+                    if (c == '"')
+                    {
+                        // 与 CSV 一致：双引号内连续两个双引号表示一个字面双引号。
+                        if (i + 1 < raw.Length && raw[i + 1] == '"')
+                        {
+                            builder.Append('"');
+                            i += 2;
+                            continue;
+                        }
+
+                        closed = true;
+                        i++;
+                        break;
+                    }
+
+                    builder.Append(c);
+                    i++;
+                }
+
+                if (!closed)
+                {
+                    error = T(
+                        "SERIAL_ASCII_ 后的字符串缺少结束双引号（包含空格的字符串需用双引号包裹，例如 SERIAL_ASCII_\"analogRead A1\"）",
+                        "Text after SERIAL_ASCII_ is missing its closing double quote (wrap strings containing spaces in double quotes, e.g. SERIAL_ASCII_\"analogRead A1\")");
+                    return true;
+                }
+
+                if (i != raw.Length)
+                {
+                    error = T(
+                        "SERIAL_ASCII_ 后的字符串在结束双引号后还有多余内容（字符串内的双引号请写成两个双引号）",
+                        "Unexpected text after the closing double quote in SERIAL_ASCII_ (write a literal double quote inside the string as two double quotes)");
+                    return true;
+                }
+
+                payload = builder.ToString();
+            }
+            else
+            {
+                if (raw.Any(char.IsWhiteSpace))
+                {
+                    error = T(
+                        "SERIAL_ASCII_ 后的字符串包含空格时必须用双引号包裹，例如 SERIAL_ASCII_\"analogRead A1\"",
+                        "Text after SERIAL_ASCII_ contains spaces; wrap it in double quotes, e.g. SERIAL_ASCII_\"analogRead A1\"");
+                    return true;
+                }
+
+                payload = raw;
+            }
+
             if (payload.Length == 0)
             {
                 error = T(
@@ -190,7 +251,7 @@ public sealed record SerialPlanCommand(int StepIndex, int RowNumber, SerialComma
 ///  - UsesSerial：执行计划中至少有一条以 SERIAL_HEX_ / SERIAL_ASCII_ 开头的步骤；
 ///  - Commands：语法合法的串口步骤（按执行计划顺序）；
 ///  - Errors：语法非法的串口命令（定位到行与“命令字符串”字段）。
-/// 只有执行计划内实际会执行的步骤参与检查；未引用行不检查。
+/// 只有执行计划内实际会执行的步骤参与检查；空白占位行、命令留空的 _LOOP / GOTO_LOOP 纯标记行与 GOTO_LOOP 之后不可达的行不检查。
 /// </summary>
 public sealed record SerialPlanCheck(
     bool UsesSerial,

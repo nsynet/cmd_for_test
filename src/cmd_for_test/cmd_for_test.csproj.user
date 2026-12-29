@@ -3,4 +3,9 @@
   <PropertyGroup>
     <_LastSelectedProfileId>E:\_temp\261223\terminal_macro\_opencode\src\cmd_for_test\Properties\PublishProfiles\win-x64.pubxml</_LastSelectedProfileId>
   </PropertyGroup>
+  <ItemGroup>
+    <Compile Update="MainForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
+  </ItemGroup>
 </Project>

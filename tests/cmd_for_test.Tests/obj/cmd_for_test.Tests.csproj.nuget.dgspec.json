@@ -1,17 +1,17 @@
 {
   "format": 1,
   "restore": {
-    "E:\\_temp\\261223\\terminal_macro\\_opencode\\tests\\cmd_for_test.Tests\\cmd_for_test.Tests.csproj": {}
+    "D:\\_Tech\\95_code\\_my_github\\cmd_for_test\\tests\\cmd_for_test.Tests\\cmd_for_test.Tests.csproj": {}
   },
   "projects": {
-    "E:\\_temp\\261223\\terminal_macro\\_opencode\\src\\cmd_for_test.Core\\cmd_for_test.Core.csproj": {
+    "D:\\_Tech\\95_code\\_my_github\\cmd_for_test\\src\\cmd_for_test.Core\\cmd_for_test.Core.csproj": {
       "version": "1.0.0",
       "restore": {
-        "projectUniqueName": "E:\\_temp\\261223\\terminal_macro\\_opencode\\src\\cmd_for_test.Core\\cmd_for_test.Core.csproj",
+        "projectUniqueName": "D:\\_Tech\\95_code\\_my_github\\cmd_for_test\\src\\cmd_for_test.Core\\cmd_for_test.Core.csproj",
         "projectName": "cmd_for_test.Core",
-        "projectPath": "E:\\_temp\\261223\\terminal_macro\\_opencode\\src\\cmd_for_test.Core\\cmd_for_test.Core.csproj",
+        "projectPath": "D:\\_Tech\\95_code\\_my_github\\cmd_for_test\\src\\cmd_for_test.Core\\cmd_for_test.Core.csproj",
         "packagesPath": "C:\\Users\\nisy_tc\\.nuget\\packages\\",
-        "outputPath": "E:\\_temp\\261223\\terminal_macro\\_opencode\\src\\cmd_for_test.Core\\obj\\",
+        "outputPath": "D:\\_Tech\\95_code\\_my_github\\cmd_for_test\\src\\cmd_for_test.Core\\obj\\",
         "projectStyle": "PackageReference",
         "fallbackFolders": [
           "D:\\Program Files (x86)\\Microsoft Visual Studio\\Shared\\NuGetPackages",
@@ -70,14 +70,14 @@
         }
       }
     },
-    "E:\\_temp\\261223\\terminal_macro\\_opencode\\tests\\cmd_for_test.Tests\\cmd_for_test.Tests.csproj": {
+    "D:\\_Tech\\95_code\\_my_github\\cmd_for_test\\tests\\cmd_for_test.Tests\\cmd_for_test.Tests.csproj": {
       "version": "1.0.0",
       "restore": {
-        "projectUniqueName": "E:\\_temp\\261223\\terminal_macro\\_opencode\\tests\\cmd_for_test.Tests\\cmd_for_test.Tests.csproj",
+        "projectUniqueName": "D:\\_Tech\\95_code\\_my_github\\cmd_for_test\\tests\\cmd_for_test.Tests\\cmd_for_test.Tests.csproj",
         "projectName": "cmd_for_test.Tests",
-        "projectPath": "E:\\_temp\\261223\\terminal_macro\\_opencode\\tests\\cmd_for_test.Tests\\cmd_for_test.Tests.csproj",
+        "projectPath": "D:\\_Tech\\95_code\\_my_github\\cmd_for_test\\tests\\cmd_for_test.Tests\\cmd_for_test.Tests.csproj",
         "packagesPath": "C:\\Users\\nisy_tc\\.nuget\\packages\\",
-        "outputPath": "E:\\_temp\\261223\\terminal_macro\\_opencode\\tests\\cmd_for_test.Tests\\obj\\",
+        "outputPath": "D:\\_Tech\\95_code\\_my_github\\cmd_for_test\\tests\\cmd_for_test.Tests\\obj\\",
         "projectStyle": "PackageReference",
         "fallbackFolders": [
           "D:\\Program Files (x86)\\Microsoft Visual Studio\\Shared\\NuGetPackages",
@@ -100,8 +100,8 @@
           "net8.0": {
             "targetAlias": "net8.0",
             "projectReferences": {
-              "E:\\_temp\\261223\\terminal_macro\\_opencode\\src\\cmd_for_test.Core\\cmd_for_test.Core.csproj": {
-                "projectPath": "E:\\_temp\\261223\\terminal_macro\\_opencode\\src\\cmd_for_test.Core\\cmd_for_test.Core.csproj"
+              "D:\\_Tech\\95_code\\_my_github\\cmd_for_test\\src\\cmd_for_test.Core\\cmd_for_test.Core.csproj": {
+                "projectPath": "D:\\_Tech\\95_code\\_my_github\\cmd_for_test\\src\\cmd_for_test.Core\\cmd_for_test.Core.csproj"
               }
             }
           }
